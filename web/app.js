@@ -4,20 +4,31 @@
 'use strict';
 
 // close: 보류함에서 닫음. 에이전트에게 보내지 않는 패널 처리
-const LABEL = { answer: '답변', approve: '승인', revise: '수정', hold: '보류', reject: '기각', confirm: '확인', close: '닫음' };
-// 사안 종류별 처리 버튼. 두 번째 값은 의견 필수 여부
+// explain: 이해가 안 되니 빠진 정보를 더해 다시 써 달라는 요청. 결정이 아니라서 처리 단추 줄 옆에 따로 둔다
+const LABEL = { answer: '답변', approve: '승인', revise: '수정', hold: '보류', reject: '기각', confirm: '확인', close: '닫음', explain: '설명 더 자세히' };
+// 사안 종류별 처리 버튼. 두 번째 값은 의견 필수 여부(칩을 고르거나 선택지 행을 고르면 의견 없이도 된다)
+// 보류는 단추가 아니라 칩이다. 제안은 수정 밑, 질문은 기각 밑에 있다
 const ACTIONS = {
-  질문: [['answer', true], ['hold', false], ['reject', true]],
-  // 수정: 방향은 맞고 수정안을 반영해 다시 제안받는다. 기각(이 방향은 아님)과 기록을 나눈다
-  제안: [['approve', false], ['revise', true], ['hold', false], ['reject', true]],
+  질문: [['answer', true], ['reject', false]],
+  // 수정: 아직 만족스럽지 않으니 더 생각해서 다시 올리라는 뜻. 기각(이 방향은 아님)과 기록을 나눈다
+  제안: [['approve', false], ['revise', true], ['reject', false]],
   // 보고는 확인만. 덧붙일 말은 확인의 의견칸에 쓴다
   보고: [['confirm', false]],
 };
+// 처리를 고르면 그 밑에 뜨는 칩. 자주 쓰던 말이라 칩만 골라도 보낸다. '보류' 칩은 처리를 보류로 바꾼다
+const HOLD_CHIP = '보류';
+const CHIPS = {
+  질문: { reject: ['필요 없음', '이미 했음', HOLD_CHIP] },
+  제안: { revise: ['위 의견대로', HOLD_CHIP], reject: ['필요 없음', '이미 했음'] },
+};
 const PLACEHOLDER = {
   answer: '답변 (필수)', approve: '조건이나 고칠 점 (선택). 반영해서 바로 진행한다', hold: '보류 메모 (선택, 전송 안 함)',
-  revise: '수정안 (필수). 반영한 제안을 다시 받는다',
-  reject: '기각 사유 (필수). 사유가 없으면 에이전트가 다음 판단을 못 한다', confirm: '덧붙일 말 (선택)',
+  revise: '더 생각해 볼 점. 칩만 골라도 된다',
+  reject: '덧붙일 말 (선택)', confirm: '덧붙일 말 (선택)', choice: '덧붙일 말 (선택)',
+  explain: '어디를 모르겠는지 (선택). 카드 글을 끌어서 고르면 그 말을 묻는다',
 };
+// 본문의 선택지 줄 `C1. 내용`. 카드 안에서 누를 수 있는 행으로 그리고, 본문에서는 뺀다
+const CHOICE_LINE = /^\s*C(\d+)\.\s+(.+?)\s*$/;
 // 보존 표시. 사안 종류 라벨 뒤에 붙는다. 승인하거나 답하면 영속 지식에 들어간다
 const TAGS = { W: '용어', D: '결정 기록' };
 // 정리 요청: 다음 세션에도 유효한 용어와 결정을 보존 사안으로 올리게 한다
@@ -147,6 +158,8 @@ const ui = {
   autoTerm: null,
   // 모듈 패널: 고정한 모듈, 탭별 펼친 중첩 모듈, 책임 카드 창
   mpPin: null, mpOpen: {}, mpThrow: false,
+  // 좌측 패널(모듈, 스펙)을 접어 띠만 남긴다. 탭과 상관없이 화면 하나에 하나
+  leftFold: pref('overseer.leftfold', '0') === '1',
   peekDelay: Number(pref('overseer.peek', '0.5')),
   vocabFaint: pref('overseer.vocab', '1') === '1',
   showBlast: pref('overseer.blast', '1') === '1',
@@ -168,7 +181,34 @@ const allItems = s => derived(s).items;
 const findItem = (s, id) => derived(s).byId.get(id);
 // 카드 요소. 커맨드 패널(c-)이 먼저, 없으면 지난 턴(p-)
 const cardEl = id => id && (document.getElementById(`c-${id}`) || document.getElementById(`p-${id}`));
-const actionsFor = item => ACTIONS[item.kind] || ACTIONS['질문'];
+// 선택지 행이 있는 제안은 행을 고르는 것이 승인이라 승인 단추를 뺀다
+const actionsFor = item => {
+  const acts = ACTIONS[item.kind] || ACTIONS['질문'];
+  return item.kind === '제안' && choicesOf(item).length ? acts.filter(([a]) => a !== 'approve') : acts;
+};
+// 처리 단추 a 밑에 뜨는 칩. 보류를 고른 동안은 보류 칩이 있는 단추의 칩을 보인다
+const chipsFor = (item, a) => CHIPS[item.kind]?.[a] || [];
+const holdParent = item => Object.keys(CHIPS[item.kind] || {}).find(a => chipsFor(item, a).includes(HOLD_CHIP));
+const chipGroup = (item, d) => (d.action === 'hold' ? holdParent(item) : d.action);
+// 본문에서 선택지 줄을 떼어 낸다. 코드 블록 안의 줄은 건드리지 않는다. 본문은 바뀌지 않으니 결과를 기억한다
+const choiceCache = new Map();
+function splitChoices(body) {
+  if (choiceCache.has(body)) return choiceCache.get(body);
+  const rest = [];
+  const choices = [];
+  let fence = false;
+  for (const line of body.split('\n')) {
+    if (/^\s*(```|~~~)/.test(line)) fence = !fence;
+    const m = !fence && line.match(CHOICE_LINE);
+    if (m) choices.push({ n: Number(m[1]), text: m[2] });
+    else rest.push(line);
+  }
+  const out = { body: rest.join('\n').replace(/\s+$/, ''), choices };
+  choiceCache.set(body, out);
+  return out;
+}
+const choicesOf = item => splitChoices(item.body || '').choices;
+const choiceOf = (item, n) => choicesOf(item).find(c => c.n === n);
 const pad = n => String(n).padStart(2, '0');
 // 사안 ID `2S-3-1` 의 턴 ID `2S-3`, 화면의 턴 이름 `2S-03`
 const turnOf = id => id.replace(/-\d+$/, '');
@@ -228,28 +268,53 @@ function md(text) {
   }
   return html;
 }
+// 카드 글: 문단, 글머리표(들여쓴 만큼 안쪽 단계), 표, 코드 블록(글 상자)
 function mdHTML(text) {
   const out = [];
   let list = null;
   let rows = null;
+  let code = null;
   const flush = () => {
-    if (list) { out.push(`<ul>${list.join('')}</ul>`); list = null; }
+    if (list) { out.push(listHTML(listTree(list))); list = null; }
     if (rows) { out.push(table(rows)); rows = null; }
   };
-  for (const line of text.split('\n')) {
+  for (const line of text.split(/\r?\n/)) {
+    if (/^\s*(```|~~~)/.test(line)) {
+      if (code) { out.push(`<pre>${esc(code.join('\n'))}</pre>`); code = null; }
+      else { flush(); code = []; }
+      continue;
+    }
+    if (code) { code.push(line); continue; }
     if (/^\s*\|/.test(line)) {
       if (list) flush();
       (rows ||= []).push(line);
       continue;
     }
     if (rows) flush();
-    const m = line.match(/^\s*[-*]\s+(.*)$/);
-    if (m) { (list ||= []).push(`<li>${inline(m[1])}</li>`); continue; }
+    const m = line.match(/^(\s*)[-*]\s+(.*)$/);
+    if (m) { (list ||= []).push({ indent: m[1].replace(/\t/g, '    ').length, text: m[2] }); continue; }
     flush();
     if (line.trim()) out.push(`<p>${inline(line)}</p>`);
   }
+  // 닫지 않은 코드 블록은 끝까지 글 상자로 둔다
+  if (code) out.push(`<pre>${esc(code.join('\n'))}</pre>`);
   flush();
   return out.join('');
+}
+// 글머리표 줄을 들여쓰기로 묶는다. 앞 줄보다 더 들여 쓴 줄은 그 줄의 하위 항목이다. 들여쓰기 칸 수는 따지지 않는다
+function listTree(lines) {
+  const root = { indent: -1, kids: [] };
+  const stack = [root];
+  for (const { indent, text } of lines) {
+    while (stack.length > 1 && stack[stack.length - 1].indent >= indent) stack.pop();
+    const node = { indent, text, kids: [] };
+    stack[stack.length - 1].kids.push(node);
+    stack.push(node);
+  }
+  return root.kids;
+}
+function listHTML(nodes) {
+  return `<ul>${nodes.map(n => `<li>${inline(n.text)}${n.kids.length ? listHTML(n.kids) : ''}</li>`).join('')}</ul>`;
 }
 
 // 마크다운 표. 둘째 줄이 구분 줄(|---|:--:|)이면 첫 줄이 머리, 구분 줄의 콜론으로 정렬한다
@@ -273,7 +338,9 @@ function needsNote(item, action) {
   const a = actionsFor(item).find(([k]) => k === action);
   return a ? a[1] : false;
 }
-function isValid(item, d) { return d && d.action && (!needsNote(item, d.action) || d.note.trim()); }
+// 의견이 꼭 필요한 처리도 칩이나 선택지 행을 골랐으면 의견 없이 보낸다
+const filled = (item, d) => !!(d.note.trim() || d.chip || (d.choice && choiceOf(item, d.choice)));
+function isValid(item, d) { return d && d.action && (!needsNote(item, d.action) || filled(item, d)); }
 function isHeld(s, id) { return s.sent[id]?.action === 'hold'; }
 // 전송 대기: 안 보낸 것 중 처리 완료, 또는 보류했던 것을 다른 처리로 바꾼 것
 function isReady(s, item) {
@@ -365,6 +432,23 @@ function bareConfirm(s, i) {
   return isReady(s, i) && d.action === 'confirm' && !d.note.trim();
 }
 
+// 처리 한 줄의 화살표 뒤: `승인`, `기각(필요 없음): 덧붙인 말`, `승인 C2 커밋하고 푸시한다`, `보류`. 보류 메모는 보내지 않는다
+function decisionTail(item, d) {
+  if (d.action === 'hold') return '보류';
+  // 설명 더 자세히: 고른 말이 있으면 `설명 더 자세히: "열린 것" 덧붙인 말`
+  if (d.action === 'explain' && d.quote) return `${LABEL.explain}: "${d.quote}"${d.note.trim() ? ` ${d.note.trim()}` : ''}`;
+  const c = d.choice && choiceOf(item, d.choice);
+  const head = `${LABEL[d.action]}${d.chip ? `(${d.chip})` : ''}${c ? ` C${c.n} ${c.text}` : ''}`;
+  return d.note.trim() ? `${head}: ${d.note.trim()}` : head;
+}
+// 세션 기록에 남길 의견. 칩과 고른 행을 앞에 붙인다: `(필요 없음) 덧붙인 말`, `(C2 커밋하고 푸시한다)`
+function decisionNote(item, d) {
+  const c = d.action !== 'hold' && d.choice && choiceOf(item, d.choice);
+  const tag = d.action === 'hold' ? '' : d.chip || (c ? `C${c.n} ${c.text}` : '');
+  const quote = d.action === 'explain' && d.quote ? `"${d.quote}"` : '';
+  return [tag && `(${tag})`, quote, d.note.trim()].filter(Boolean).join(' ');
+}
+
 function compose(s) {
   const lines = [];
   if (summaryNote(s)) lines.push(`종합 의견에 대해: ${summaryNote(s)}`);
@@ -372,8 +456,7 @@ function compose(s) {
   for (const i of allItems(s).filter(i => isReady(s, i) && !bareConfirm(s, i))) {
     const d = s.decisions[i.id];
     const head = `${isHeld(s, i.id) ? '보류 해제: ' : ''}#${i.id} ${label(i)} ${i.title}`;
-    const tail = d.action === 'hold' ? '보류' : `${LABEL[d.action]}${d.note.trim() ? `: ${d.note.trim()}` : ''}`;
-    lines.push(`${head} → ${tail}`);
+    lines.push(`${head} → ${decisionTail(i, d)}`);
   }
   if (confirmed.length) lines.push(`확인: ${confirmed.join(', ')} 사안 종료됨.`);
   lines.push(...mapLines(s));
@@ -506,19 +589,49 @@ function basisBlock(s, item) {
   return `<div class="basis"><div class="basis-label">근거 결정</div>${rows.join('')}${keepWarnings(item)}</div>${replaceBlock(s, item)}`;
 }
 
+// 의견이 꼭 필요한데 비어 있을 때의 안내. 칩이 있는 처리는 칩으로도 채울 수 있다
+function noteHint(item, d) {
+  if (!d.action || !needsNote(item, d.action) || filled(item, d)) return '';
+  return chipsFor(item, d.action).length ? '칩을 고르거나 내용을 적어야 전송된다' : '내용을 적어야 전송된다';
+}
+
 function decideBlock(s, item) {
   if (!editable(s, item.id)) {
     const sd = s.sent[item.id];
-    return `<div class="sent-note"><b>${LABEL[sd.action]}</b>${sd.note ? ` · ${esc(sd.note)}` : ''}</div>`;
+    // 이번에 보낸 것은 칩과 고른 행을 따로 들고 있다. 다시 켠 뒤에는 기록의 의견에 이미 붙어 있다
+    const note = sd.chip || sd.choice || sd.quote ? decisionNote(item, sd) : sd.note;
+    return `<div class="sent-note"><b>${LABEL[sd.action]}</b>${note ? ` · ${esc(note)}` : ''}</div>`;
   }
   const d = s.decisions[item.id] || { action: '', note: '' };
-  const need = d.action && needsNote(item, d.action);
+  const group = chipGroup(item, d);
+  const chips = group && !d.choice ? chipsFor(item, group) : [];
+  const required = d.action && needsNote(item, d.action) && !d.chip && !d.choice;
+  // 선택지 행이 있으면 숫자키는 행부터 센다. Enter 로 첫 처리를 고르지 않는다
+  const k = choicesOf(item).length;
+  const on = a => !d.choice && (d.action === a || (d.action === 'hold' && group === a));
   return `<div class="decide">
-    <div class="seg">${actionsFor(item).map(([a], n) =>
-      `<button class="a-${a} ${d.action === a ? 'on' : ''}" data-act="${a}" data-id="${item.id}">${LABEL[a]}<kbd>${n + 1}</kbd>${n ? '' : '<span class="kbd-or">|</span><kbd>Enter</kbd>'}</button>`).join('')}</div>
-    ${d.action ? `<textarea class="note ${need ? 'required' : ''}" data-note="${item.id}" placeholder="${esc(PLACEHOLDER[d.action])}">${esc(d.note)}</textarea>
-    <div class="hint" data-hint="${item.id}">${need && !d.note.trim() ? '내용을 적어야 전송된다' : ''}</div>` : ''}
+    <div class="seg-line"><div class="seg">${actionsFor(item).map(([a], n) =>
+      `<button class="a-${a} ${on(a) ? 'on' : ''}" data-act="${a}" data-id="${item.id}">${LABEL[a]}<kbd>${k + n + 1}</kbd>${n || k ? '' : '<span class="kbd-or">|</span><kbd>Enter</kbd>'}</button>`).join('')}</div>
+      <button class="explain ${d.action === 'explain' ? 'on' : ''}" data-act="explain" data-id="${item.id}" title="이해가 안 되면 빠진 정보를 더해 다시 써 달라고 한다. 카드 글을 끌어서 고르면 그 말을 묻는다">${LABEL.explain}</button></div>
+    ${chips.length ? `<div class="chips">${chips.map(c =>
+      `<button class="chip a-${group} ${(c === HOLD_CHIP ? d.action === 'hold' : d.chip === c) ? 'on' : ''}" data-chip="${esc(c)}" data-id="${item.id}">${esc(c)}</button>`).join('')}</div>` : ''}
+    ${d.action === 'explain' && d.quote ? `<div class="quote">고른 말: <b>"${esc(d.quote)}"</b></div>` : ''}
+    ${d.action ? `<textarea class="note ${required ? 'required' : ''}" data-note="${item.id}" placeholder="${esc(PLACEHOLDER[d.choice ? 'choice' : d.action])}">${esc(d.note)}</textarea>
+    <div class="hint" data-hint="${item.id}">${noteHint(item, d)}</div>` : ''}
   </div>`;
+}
+
+// 본문의 선택지 줄을 카드 안의 행으로. 행을 누르면 제안은 그 안대로 승인, 질문은 그 안으로 답변이다
+function choiceRows(s, item) {
+  const cs = choicesOf(item);
+  if (!cs.length) return '';
+  const live = editable(s, item.id);
+  const d = (live ? s.decisions[item.id] : s.sent[item.id]) || {};
+  return `<div class="choices">${cs.map((c, n) => {
+    const inner = `<span class="cn">C${c.n}</span><span class="ct">${inline(c.text)}</span>${live ? `<kbd>${n + 1}</kbd>` : ''}`;
+    const on = d.choice === c.n ? 'on' : '';
+    return live ? `<button class="choice ${on}" data-choice="${c.n}" data-id="${item.id}">${inner}</button>` : `<div class="choice ${on}">${inner}</div>`;
+  }).join('')}</div>`;
 }
 
 // 선택된 카드 머리 오른쪽 끝에만 보이는 선택 해제 버튼
@@ -529,6 +642,7 @@ const UNPICK = `<button class="unpick" data-unpick title="선택 해제 (Esc)" a
 function card(s, item, isCur, prefix = 'c', veil = false) {
   const open = isCur || ui.open.has(item.id);
   const mods = itemModules(s, item);
+  const body = splitChoices(item.body).body;
   const held = veil ? `<div class="veil"><div class="veil-title"><span>TURN ${turnOf(item.id)}</span> - ${esc(item.title)}</div>
       <div class="veil-why ${s.sent[item.id]?.note ? '' : 'none'}">${esc(s.sent[item.id]?.note || '보류 이유 없음')}</div>
       <div class="veil-btns"><button data-unhold="${item.id}" title="막을 걷고 다시 처리를 고른다">꺼내기</button><button data-closeheld="${item.id}" title="에이전트에게 보내지 않고 끝낸다">닫기</button></div></div>` : '';
@@ -543,7 +657,7 @@ function card(s, item, isCur, prefix = 'c', veil = false) {
       <div class="title">${esc(item.title)}</div>
       ${mods.length ? `<div class="mods">${mods.map(m => `<button data-mod="${esc(m)}" title="모듈 패널에서 보기">${(([p, n]) => `${mpPkgHead(s, p, 'mod-pkg')}${esc(n)}`)(mpSplit(s, m))}</button>`).join('')}</div>` : ''}
     </div>
-    ${open ? `<div class="card-body"><div class="md">${md(item.tag ? item.body.replace(BASIS, '').replace(REPLACES, '') : item.body)}</div>${basisBlock(s, item)}${veil ? '' : decideBlock(s, item)}</div>` : ''}${held}
+    ${open ? `<div class="card-body"><div class="md">${md(item.tag ? body.replace(BASIS, '').replace(REPLACES, '') : body)}</div>${choiceRows(s, item)}${basisBlock(s, item)}${veil ? '' : decideBlock(s, item)}</div>` : ''}${held}
   </article>`;
 }
 
@@ -1040,7 +1154,7 @@ async function send() {
   const msg = compose(s);
   const ready = allItems(s).filter(i => isReady(s, i));
   if (LIVE) {
-    const decisions = ready.map(i => ({ id: i.id, action: s.decisions[i.id].action, note: s.decisions[i.id].note.trim() }));
+    const decisions = ready.map(i => ({ id: i.id, action: s.decisions[i.id].action, note: decisionNote(i, s.decisions[i.id]) }));
     if (summaryNote(s)) decisions.push({ id: `sum-${lastTurnId(s)}`, action: 'feedback', note: summaryNote(s) });
     ui.sending = s.id;
     renderKeepFocus();
@@ -1078,7 +1192,7 @@ async function clearContext() {
   if (todo.length) msg.push(`미처리 ${todo.length}건${keep ? `(보존 사안 ${keep}건)` : ''}은 보류로 넘긴다.`);
   if (!confirm(msg.join('\n'))) return;
   if (LIVE) {
-    const decisions = ready.map(i => ({ id: i.id, action: s.decisions[i.id].action, note: s.decisions[i.id].note.trim() }));
+    const decisions = ready.map(i => ({ id: i.id, action: s.decisions[i.id].action, note: decisionNote(i, s.decisions[i.id]) }));
     if (summaryNote(s)) decisions.push({ id: `sum-${lastTurnId(s)}`, action: 'feedback', note: summaryNote(s) });
     const res = await api(`/api/tabs/${s.id}/clear`, 'POST', { decisions });
     s = sessions.find(x => x.id === s.id);
@@ -1119,11 +1233,10 @@ function jumpTo(id) {
 function refreshLive(s, id) {
   if (id) {
     const item = findItem(s, id);
-    const need = needsNote(item, s.decisions[id].action);
     document.querySelectorAll(`#main .card[data-id="${CSS.escape(id)}"]`).forEach(el => {
       el.className = el.className.replace(/st-\w+/, `st-${statusOf(s, item)}`);
       const hint = el.querySelector('[data-hint]');
-      if (hint) hint.textContent = need && !s.decisions[id].note.trim() ? '내용을 적어야 전송된다' : '';
+      if (hint) hint.textContent = noteHint(item, s.decisions[id]);
     });
   }
   if ($('#btn-send')) {
@@ -1229,10 +1342,11 @@ document.addEventListener('keydown', e => {
     step(1);
   } else if (e.key === 'Enter' && ui.active) {
     // 첫 번째 처리(보고 확인, 제안 승인)를 고르고 다음 카드로. 의견이 필요한 처리(질문 답변)면 입력칸으로
+    // 선택지 행이 있는 카드는 어느 행을 고를지 정할 수 없으니 고르지 않고 넘어간다
     e.preventDefault();
     const s = cur();
     const item = findItem(s, ui.active);
-    if (item && editable(s, item.id)) {
+    if (item && editable(s, item.id) && !choicesOf(item).length) {
       const [action, needNote] = actionsFor(item)[0];
       const d = s.decisions[item.id] ||= { action: '', note: '' };
       d.action = action;
@@ -1247,7 +1361,8 @@ document.addEventListener('keydown', e => {
   } else if (/^[1-9]$/.test(e.key) && ui.active) {
     // 기본 동작을 막지 않으면 새로 열려 포커스를 받은 입력창에 숫자가 찍힌다
     e.preventDefault();
-    cardEl(ui.active)?.querySelectorAll('.seg button')[Number(e.key) - 1]?.click();
+    // 선택지 행이 있으면 행이 먼저 번호를 받고, 처리 단추가 그 뒤를 잇는다
+    cardEl(ui.active)?.querySelectorAll('.choices button, .seg button')[Number(e.key) - 1]?.click();
     // 입력창에 붙잡지 않는다. 방향키로 바로 다음 카드로 갈 수 있고, 글자를 치면 그때 입력이 시작된다
     if (document.activeElement?.dataset?.note) document.activeElement.blur();
   } else if ((e.key.length === 1 || e.key === 'Process') && ui.active) {
@@ -1282,7 +1397,7 @@ function step(dir) {
 }
 
 function act(e) {
-  const t = e.target.closest('[data-unhold],[data-closeheld],[data-retire],[data-perm],[data-open-term],[data-close],[data-newtab],[data-resume],[data-tab],[data-jump],[data-act],[data-toggle],[data-prompt],[data-drawer],[data-fs],[data-peek],[data-oldturns],[data-past],[data-extra-toggle],[data-model-menu],[data-model-pick],#toggle-term,#btn-send,#btn-wrapup,#btn-clear');
+  const t = e.target.closest('[data-unhold],[data-closeheld],[data-retire],[data-perm],[data-open-term],[data-close],[data-newtab],[data-resume],[data-tab],[data-jump],[data-act],[data-choice],[data-chip],[data-toggle],[data-prompt],[data-drawer],[data-fs],[data-peek],[data-oldturns],[data-past],[data-extra-toggle],[data-model-menu],[data-model-pick],#toggle-term,#btn-send,#btn-wrapup,#btn-clear');
   if (!t) return;
   const s = cur();
   if (t.dataset.unhold) { unhold(t.dataset.unhold); }
@@ -1326,14 +1441,38 @@ function act(e) {
     render();
   }
   else if (t.dataset.act) {
+    const item = findItem(s, t.dataset.id);
     const d = s.decisions[t.dataset.id] ||= { action: '', note: '' };
-    d.action = d.action === t.dataset.act ? '' : t.dataset.act;
+    // 켜진 단추(보류 칩을 고른 동안의 수정 포함)를 다시 누르면 끈다. 처리를 바꾸면 칩과 고른 행은 비운다
+    const was = !d.choice && chipGroup(item, d) === t.dataset.act;
+    Object.assign(d, { action: was ? '' : t.dataset.act, chip: '', choice: 0, quote: '' });
     saveDraft(s);
     render();
     // 모바일은 입력칸에 초점이 가면 화면 키보드가 올라온다. 내용이 꼭 필요한 처리일 때만 옮긴다
     if (!MOBILE.matches || (d.action && needsNote(findItem(s, t.dataset.id), d.action))) {
       document.querySelector(`[data-note="${t.dataset.id}"]`)?.focus();
     }
+  }
+  else if (t.dataset.choice) {
+    // 선택지 행: 제안은 승인, 질문은 답변으로 고른다. 같은 행을 다시 누르면 푼다
+    const item = findItem(s, t.dataset.id);
+    const d = s.decisions[t.dataset.id] ||= { action: '', note: '' };
+    const n = Number(t.dataset.choice);
+    if (d.choice === n) Object.assign(d, { action: '', choice: 0 });
+    else Object.assign(d, { action: item.kind === '질문' ? 'answer' : 'approve', choice: n, chip: '', quote: '' });
+    saveDraft(s);
+    render();
+  }
+  else if (t.dataset.chip) {
+    // 칩: 같은 칩을 다시 누르면 푼다. 보류 칩은 처리를 보류로 바꾸고, 다시 누르면 그 칩이 있던 처리로 돌아간다
+    const item = findItem(s, t.dataset.id);
+    const d = s.decisions[t.dataset.id];
+    const c = t.dataset.chip;
+    const group = chipGroup(item, d);
+    if (c === HOLD_CHIP) Object.assign(d, { action: d.action === 'hold' ? group : 'hold', chip: '' });
+    else Object.assign(d, { action: group, chip: d.chip === c ? '' : c });
+    saveDraft(s);
+    render();
   }
   else if (t.dataset.toggle) {
     const id = t.dataset.toggle;
@@ -1364,6 +1503,44 @@ document.addEventListener('input', e => {
     return;
   }
   saveDraft(s);
+});
+
+// 카드 글을 끌어서 고르면 고른 곳 위에 '설명 더 자세히' 단추를 띄운다. 커맨드 패널의 아직 보내지 않은 카드에서만
+const selBtn = document.createElement('button');
+selBtn.className = 'selbtn';
+selBtn.textContent = LABEL.explain;
+selBtn.hidden = true;
+document.body.appendChild(selBtn);
+let selPick = null;
+let selTimer = null;
+function onSelection() {
+  const s = cur();
+  const sel = getSelection();
+  const text = sel && !sel.isCollapsed ? sel.toString().replace(/\s+/g, ' ').trim() : '';
+  const md = text ? sel.anchorNode?.parentElement?.closest('.col-cur .card[data-id]:not(.held-card) .md') : null;
+  const id = md?.closest('.card[data-id]').dataset.id;
+  if (!md || !md.contains(sel.focusNode) || !s || !editable(s, id)) { selBtn.hidden = true; selPick = null; return; }
+  const r = sel.getRangeAt(0).getBoundingClientRect();
+  selPick = { id, quote: text.length > 60 ? `${text.slice(0, 60)}…` : text };
+  selBtn.style.left = `${Math.max(8, Math.min(r.left, innerWidth - 180))}px`;
+  selBtn.style.top = `${Math.max(8, r.top - 38)}px`;
+  selBtn.hidden = false;
+}
+const queueSelection = () => { clearTimeout(selTimer); selTimer = setTimeout(onSelection, 200); };
+document.addEventListener('selectionchange', queueSelection);
+// 카드를 누르면 기둥이 저절로 움직이기도 한다. 스크롤이 멎으면 고른 글 위치를 다시 잡는다
+document.addEventListener('scroll', () => { if (!selBtn.hidden) { selBtn.hidden = true; queueSelection(); } }, true);
+// 단추를 눌러도 고른 글이 풀리지 않게 한다
+selBtn.addEventListener('mousedown', e => e.preventDefault());
+selBtn.addEventListener('click', () => {
+  const s = cur();
+  if (!selPick || !s) return;
+  const d = s.decisions[selPick.id] ||= { action: '', note: '' };
+  Object.assign(d, { action: 'explain', chip: '', choice: 0, quote: selPick.quote });
+  selBtn.hidden = true;
+  getSelection().removeAllRanges();
+  saveDraft(s);
+  render();
 });
 
 document.addEventListener('change', e => {

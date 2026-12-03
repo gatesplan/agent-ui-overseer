@@ -6,7 +6,7 @@ from ...l0.project_journal import ProjectJournal
 from ...l0.project_key import ProjectKey
 from ...l0.record_store import RecordStore
 
-LABEL = {'answer': '답변', 'approve': '승인', 'revise': '수정', 'hold': '보류', 'reject': '기각', 'confirm': '확인', 'feedback': '피드백', 'close': '닫음'}
+LABEL = {'answer': '답변', 'approve': '승인', 'revise': '수정', 'hold': '보류', 'reject': '기각', 'confirm': '확인', 'feedback': '피드백', 'close': '닫음', 'explain': '설명 더 자세히'}
 STATUS = {'active': '유효', 'replaced': '대체됨', 'retired': '폐기됨'}
 BASIS = re.compile(r'^근거:(.*)$', re.M)
 ITEM_REF = re.compile(r'(?:([\w.-]+)/)?#?(\d+S-\d+-\d+)')
@@ -77,6 +77,9 @@ class ArchiveQuery:
             for item_id, d in journal.sent().items():
                 item = items.get(item_id)
                 if not item or (action and d['action'] != action):
+                    continue
+                # '설명 더 자세히'는 결정이 아니라 다시 써 달라는 요청이라, 따로 묻지 않으면 결정 목록에 넣지 않는다
+                if d['action'] == 'explain' and action != 'explain':
                     continue
                 text = f"{item['title']} {item.get('body') or ''} {d['note']}".lower()
                 if key and key not in text:

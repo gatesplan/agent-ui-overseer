@@ -185,6 +185,15 @@ code { font-family: var(--font-mono); font-size: .9em; padding: 0 4px; backgroun
 /* 왼쪽 모듈 패널은 남는 폭을 쓰고, 오른쪽 커맨드 패널(지난 턴 띠 포함)은 정해진 폭 */
 .mod-host { flex: 1; min-width: 0; display: flex; position: relative; }
 .pane-main { flex: none; width: calc(var(--cmd-w) + 30px); min-width: 0; display: flex; position: relative; }
+/* 좌측 패널을 접으면 왼쪽 끝 띠만 남고 커맨드 패널이 남는 폭을 쓴다.
+   지난 턴은 겹쳐 뜨지 않고 띠 옆 빈자리를 받는다. 그동안 커맨드 패널은 제 폭으로 돌아간다 */
+.layout.left-fold .mod-host { flex: none; width: 30px; }
+.layout.left-fold .pane-main { flex: 1; width: auto; }
+.layout.left-fold .past-flow { position: static; order: -1; flex: 1; width: auto; min-width: 0; box-shadow: none; }
+.layout.left-fold .pane-main:has(> .past-flow) > .cmd-pane { flex: none; width: var(--cmd-w); }
+.left-strip { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 10px 0 0; border: 0; background: var(--panel); color: var(--muted); }
+.left-strip span { writing-mode: vertical-rl; font: 600 12px var(--font-mono); letter-spacing: .1em; }
+.left-strip:hover { color: var(--accent); }
 .pane-main > .empty { width: 100%; }
 .pane-term { position: relative; width: 40%; min-width: 380px; display: flex; flex-direction: column; background: var(--term-bg); border-left: 1px solid var(--line); }
 .pane-term[hidden] { display: none; }
@@ -285,6 +294,11 @@ code { font-family: var(--font-mono); font-size: .9em; padding: 0 4px; backgroun
 .md a.link { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; margin: 0 2px; vertical-align: -3px; color: var(--accent); border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent); border-radius: 3px; text-decoration: none; }
 .md a.link:hover { background: color-mix(in srgb, var(--accent) 18%, transparent); }
 .md li::before { content: ""; position: absolute; left: 2px; top: .7em; width: 5px; height: 5px; background: var(--kc); transform: rotate(45deg); opacity: .8; }
+/* 들여쓴 글머리표: 단계마다 크게 안쪽으로 밀고 표시도 바꾼다(둘째 단계 빈 동그라미, 셋째부터 짧은 줄) */
+.md li > ul { margin: 3px 0 5px; padding-left: 1.6em; }
+.md li li::before { width: 5px; height: 5px; background: none; border: 1px solid var(--kc); border-radius: 50%; transform: none; top: .62em; }
+.md li li li::before { width: 7px; height: 1px; border: 0; border-radius: 0; background: var(--muted); top: .78em; }
+.md pre { margin: 4px 0 8px; padding: 8px 10px; overflow-x: auto; background: color-mix(in srgb, var(--bg) 70%, var(--panel)); border: 1px solid var(--line); font: 0.9em/1.5 var(--font-mono); white-space: pre-wrap; }
 .md-table { margin: 0 0 8px; overflow-x: auto; }
 .md table { border-collapse: collapse; font-size: .95em; font-variant-numeric: tabular-nums; }
 .md th, .md td { padding: 3px 8px; border: 1px solid var(--line); text-align: left; vertical-align: top; }
@@ -327,6 +341,35 @@ kbd.hk {
 .note:focus { outline: none; border-color: var(--accent); box-shadow: inset 0 -2px 0 var(--accent); }
 .note.required:placeholder-shown { border-color: color-mix(in srgb, var(--rej) 70%, transparent); }
 .hint { min-height: 1em; margin-top: 4px; font: 0.786em var(--font-body); color: var(--rej); }
+/* 처리 단추 줄 오른쪽의 '설명 더 자세히'. 결정이 아니라서 점선으로 따로 둔다 */
+.seg-line { display: flex; gap: 6px; }
+.seg-line .seg { flex: 1; min-width: 0; }
+.explain { flex: none; padding: 5px 10px; border: 1px dashed var(--line-strong); background: transparent; color: var(--muted); font-size: 0.857em; }
+.explain:hover { border-color: var(--accent); color: var(--text); }
+.explain.on { border-style: solid; border-color: var(--accent); color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); font-weight: 600; }
+.state.s-explain { color: var(--accent); }
+.quote { margin-top: 10px; font-size: 0.893em; color: var(--muted); }
+.quote b { color: var(--accent); font-weight: 600; }
+/* 카드 글을 고르면 그 위에 뜨는 단추 */
+.selbtn { position: fixed; z-index: 50; padding: 4px 10px; border: 1px solid var(--accent); background: var(--panel-2); color: var(--accent); font-size: 13px; box-shadow: 0 4px 14px rgba(0, 0, 0, .4); }
+.selbtn[hidden] { display: none; }
+/* 처리 밑의 칩: 자주 쓰던 말. 칩만 골라도 보낸다 */
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.chip { --ac: var(--accent); padding: 2px 12px; border: 1px solid var(--line-strong); border-radius: 999px; background: transparent; color: var(--muted); font-size: 0.893em; }
+.chip.a-reject { --ac: var(--rej); }
+.chip[data-chip="보류"] { --ac: var(--hold); }
+.chip:hover { border-color: var(--ac); color: var(--text); }
+.chip.on { border-color: var(--ac); color: var(--ac); background: color-mix(in srgb, var(--ac) 14%, transparent); font-weight: 600; }
+/* 선택지 행: 본문의 `C1. 내용` 줄. 누르면 그 안을 고른다 */
+.choices { display: flex; flex-direction: column; gap: 6px; margin: 10px 0 2px; }
+.choice { display: flex; gap: 10px; align-items: baseline; width: 100%; padding: 8px 12px; text-align: left; border: 1px solid var(--line-strong); background: color-mix(in srgb, var(--bg) 60%, var(--panel)); color: var(--text); font-size: 0.929em; }
+button.choice:hover { border-color: color-mix(in srgb, var(--kc) 70%, var(--line)); }
+.choice .cn { flex: none; font: 600 0.857em var(--font-mono); color: var(--kc); }
+.choice .ct { flex: 1; min-width: 0; }
+.choice kbd { flex: none; padding: 0 3px; font: 0.75em/1.35 var(--font-mono); color: var(--muted); border: 1px solid var(--line-strong); border-bottom-width: 2px; border-radius: 3px; }
+.choice.on { border-color: var(--kc); background: color-mix(in srgb, var(--kc) 14%, var(--panel)); font-weight: 600; }
+.choice.on .cn::after { content: " ✓"; }
+div.choice:not(.on) { opacity: .6; }
 .sent-note { margin-top: 10px; font-size: 0.929em; color: var(--muted); }
 .sent-note b { color: var(--text); }
 
@@ -700,6 +743,8 @@ kbd.tag {
 
 /* 스펙 패널 ------------------------------------------------------------- */
 /* 모듈 패널 자리에서 [모듈 | 스펙] 으로 바꿔 본다. 구성요소별 동작 트리. 누른다고 창이 뜨지 않고, 목업은 새 탭으로 연다 */
+.sp-fold { display: grid; place-items: center; flex: none; width: 22px; height: 22px; margin-left: -6px; padding: 0; border: 1px solid transparent; background: none; color: var(--muted); }
+.sp-fold:hover { color: var(--accent); border-color: var(--line-strong); }
 .sp-seg2 { display: inline-flex; flex: none; border: 1px solid var(--line-strong); margin-right: 2px; }
 .sp-seg2 button { height: 22px; padding: 0 11px; border: 0; background: none; color: var(--muted); font: 600 11.5px var(--font-display); letter-spacing: .04em; }
 .sp-seg2 button:hover { color: var(--text); }

@@ -317,7 +317,10 @@ function renderModules() {
   if (!host) return;
   const s = cur();
   MP.tab = ui.cur;
+  $('#layout').classList.toggle('left-fold', !!(s && ui.leftFold));
   if (!s) { host.innerHTML = ''; return; }
+  // 접어 둔 동안은 띠만 그린다. 커맨드 패널 카드의 모듈 칩이 지도를 쓰니 지도는 받아 둔다
+  if (ui.leftFold) { mpLoad(s); host.innerHTML = spFoldStripHTML(s); return; }
   if (spView(s) === 'spec') { renderSpec(s, host); return; }
   mpLoad(s);
   const r = s.modules;
@@ -633,8 +636,9 @@ document.addEventListener('click', e => {
     const ix = mpIndex(s, pkg);
     if (!ix?.mods[id]) return;
     if (pkg !== mpPkg(s)) mpSetPkg(s, pkg);
-    // 스펙을 보고 있었으면 모듈 지도로 돌아가 그 모듈을 보인다
+    // 스펙을 보고 있었거나 접어 두었으면 모듈 지도로 돌아가 그 모듈을 보인다
     if (spView(s) === 'spec') spSetView(s, 'mod');
+    spSetFold(false);
     const open = mpOpenSet(s);
     for (let p = ix.mods[id].scope; p && ix.mods[p]; p = ix.mods[p].scope) open.add(p);
     ui.mpPin = null;

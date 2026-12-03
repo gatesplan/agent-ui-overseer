@@ -67,6 +67,16 @@ def test_decisions_search_and_rejected_only(tmp_path):
     assert q.decisions(query='없는말') == '맞는 사안이 없다.'
 
 
+def test_explain_request_is_not_listed_as_decision(tmp_path):
+    project = ProjectKey.of(str(tmp_path / 'proj'))
+    write_session(project, [{'kind': '질문', 'title': '열린 것을 없앨까요', 'body': ''}, {'kind': '제안', 'title': '커밋한다', 'body': ''}],
+                  [('1S-1-1', 'explain', '"열린 것"'), ('1S-1-2', 'approve', '(C2 커밋하고 푸시한다)')])
+    q = ArchiveQuery(RecordStore(), str(tmp_path / 'proj'))
+    listed = q.decisions()
+    assert '#1S-1-1' not in listed and '#1S-1-2 [제안] 커밋한다 → 승인: (C2 커밋하고 푸시한다)' in listed
+    assert '#1S-1-1 [질문] 열린 것을 없앨까요 → 설명 더 자세히: "열린 것"' in q.decisions(action='explain')
+
+
 def test_child_project_sees_parent_records_and_decisions(tmp_path):
     group, child = tmp_path / 'gatesplan', tmp_path / 'gatesplan' / 'mathgate'
     write_session(ProjectKey.of(str(group)), [{'kind': '제안', 'title': '약관을 각 서비스에 복사', 'body': ''}],

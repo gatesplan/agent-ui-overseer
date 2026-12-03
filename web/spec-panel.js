@@ -40,9 +40,24 @@ function spSetView(s, view) {
   SP.view[s.id] = view;
   savePref(`overseer.leftview.${mpNorm(s.cwd)}`, view);
 }
-// 두 패널의 머리줄 맨 앞에 같은 단추를 둔다
+// 두 패널의 머리줄 맨 앞에 같은 단추(접기, 보기 전환)를 둔다
 function spToggleHTML(view) {
-  return `<div class="sp-seg2" role="group" aria-label="왼쪽 패널 보기"><button type="button" class="${view === 'mod' ? 'on' : ''}" data-sp-view="mod">모듈</button><button type="button" class="${view === 'spec' ? 'on' : ''}" data-sp-view="spec">스펙</button></div>`;
+  return `<button type="button" class="sp-fold" data-left-fold="1" title="좌측 패널 접기" aria-label="좌측 패널 접기">${SP_FOLD_ICON}</button><div class="sp-seg2" role="group" aria-label="왼쪽 패널 보기"><button type="button" class="${view === 'mod' ? 'on' : ''}" data-sp-view="mod">모듈</button><button type="button" class="${view === 'spec' ? 'on' : ''}" data-sp-view="spec">스펙</button></div>`;
+}
+
+// 좌측 패널 접기 ----------------------------------------------------------------
+
+const SP_FOLD_ICON = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 17l-5-5 5-5M18 17l-5-5 5-5"/></svg>';
+const SP_UNFOLD_ICON = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 17l5-5-5-5M6 17l5-5-5-5"/></svg>';
+// 접었을 때 왼쪽 끝에 남는 띠. 누르면 보던 패널로 펼친다
+function spFoldStripHTML(s) {
+  const name = spView(s) === 'spec' ? '스펙 패널' : '모듈 패널';
+  return `<button type="button" class="left-strip" data-left-fold="0" title="${name} 펼치기">${SP_UNFOLD_ICON}<span>${name}</span></button>`;
+}
+function spSetFold(on) {
+  if (ui.leftFold === on) return;
+  ui.leftFold = on;
+  savePref('overseer.leftfold', on ? '1' : '0');
 }
 
 // 스펙 받아 오기 ----------------------------------------------------------------
@@ -804,6 +819,12 @@ document.addEventListener('click', e => {
   const v = e.target.closest('[data-sp-view]');
   if (v) {
     if (spView(s) !== v.dataset.spView) { spSetView(s, v.dataset.spView); renderModules(); }
+    return;
+  }
+  const f = e.target.closest('[data-left-fold]');
+  if (f) {
+    spSetFold(f.dataset.leftFold === '1');
+    renderModules();
     return;
   }
   const a = e.target.closest('[data-sp-act]');
