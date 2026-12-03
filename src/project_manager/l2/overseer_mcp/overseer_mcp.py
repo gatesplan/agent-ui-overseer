@@ -17,16 +17,17 @@ READ_ONLY = ToolAnnotations(read_only_hint=True, destructive_hint=False, idempot
 WRITE = ToolAnnotations(read_only_hint=False, destructive_hint=False, idempotent_hint=False, open_world_hint=False)
 REMOVE = ToolAnnotations(read_only_hint=False, destructive_hint=True, idempotent_hint=False, open_world_hint=False)
 
-# 스펙 개체 번호. 프로젝트 아래 c(구성요소)와 w(용어), 구성요소 아래 c(하위 구성요소), d(설명), f(기능), n(하지 않는 것), m(목업),
+# 스펙 개체 번호. 프로젝트 아래 c(구성요소)와 w(용어), 구성요소 아래 c(하위 구성요소), d(설명), w(용어), f(기능), n(하지 않는 것), m(목업),
 # 기능 아래 f(이어서 일어나는 기능). 점으로 잇는다: c1.c2.f1.f3. 순번은 1부터
 SEGMENT = re.compile(r'^([cwdfnm])([1-9]\d*)$')
 STEP = {('root', 'c'): 'components', ('root', 'w'): 'terms',
-        ('comp', 'c'): 'children', ('comp', 'd'): 'descs', ('comp', 'f'): 'does', ('comp', 'n'): 'donts', ('comp', 'm'): 'mocks',
+        ('comp', 'c'): 'children', ('comp', 'd'): 'descs', ('comp', 'w'): 'terms', ('comp', 'f'): 'does', ('comp', 'n'): 'donts',
+        ('comp', 'm'): 'mocks',
         ('do', 'f'): 'then'}
 LETTER = {key: letter for (_, letter), key in STEP.items()}
 # 개체 번호 대신 쓰는 프로젝트의 글 칸
 TOP_FIELDS = ('title', 'summary')
-SPEC_HELP = ('개체 번호: 프로젝트 아래 c 구성요소, w 용어. 구성요소 아래 c 하위 구성요소, d 설명(그 구성요소가 무엇인지), f 기능(하는 것), n 하지 않는 것, m 목업. '
+SPEC_HELP = ('개체 번호: 프로젝트 아래 c 구성요소, w 용어. 구성요소 아래 c 하위 구성요소, d 설명(그 구성요소가 무엇인지), w 용어(그 구성요소에서 쓰는 낱말), f 기능(하는 것), n 하지 않는 것, m 목업. '
              '기능 아래 f 이어서 일어나는 기능. 점으로 잇고 순번은 1부터다(c1.c2.f1). 용어 글은 `낱말: 뜻`, 목업 글은 `이름 | 경로나 URL`.')
 
 
@@ -55,7 +56,7 @@ class OverseerMcp:
                              description='프로젝트 스펙을 개체 번호가 붙은 들여쓰기 글로 본다. at 에 구성요소나 기능 번호를 주면 그 아래만 본다. ' + SPEC_HELP)
         self.server.add_tool(self.spec_add, name='spec_add', annotations=WRITE,
                              description='parent 개체 아래에 자식을 더한다(parent 가 빈 글이면 프로젝트). kind: component | desc | do | dont | term | mock. '
-                                         '프로젝트에는 component, term. 구성요소에는 component, desc, do, dont, mock. 기능에는 do(이어서 일어나는 기능). ' + SPEC_HELP)
+                                         '프로젝트에는 component, term. 구성요소에는 component, desc, term, do, dont, mock. 기능에는 do(이어서 일어나는 기능). ' + SPEC_HELP)
         self.server.add_tool(self.spec_edit, name='spec_edit', annotations=WRITE,
                              description='개체 하나의 글을 바꾼다. id 는 개체 번호나 title, summary. 구성요소는 이름, 나머지는 그 한 줄을 바꾼다. ' + SPEC_HELP)
         self.server.add_tool(self.spec_remove, name='spec_remove', annotations=REMOVE,
@@ -192,14 +193,14 @@ class OverseerMcp:
     def _id(path: list) -> str:
         return '.'.join(f'{LETTER[path[k]]}{path[k + 1] + 1}' for k in range(0, len(path), 2))
 
-    # 구성요소나 기능 하나와 그 아래를 들여쓴 줄로. 구성요소 아래는 스펙 패널에 놓인 차례대로 설명, 하위 구성요소, 목업, 기능, 하지 않는 것
+    # 구성요소나 기능 하나와 그 아래를 들여쓴 줄로. 구성요소 아래는 스펙 패널에 놓인 차례대로 설명, 용어, 하위 구성요소, 목업, 기능, 하지 않는 것
     def _tree(self, node, path: list, depth: int) -> list[str]:
         role = ProjectSpec.role(path)
         pad = '  ' * depth
         lines = [f'{pad}{self._id(path)} {self._line(role, node)}']
         if not isinstance(node, dict):
             return lines
-        keys = ('descs', 'children', 'mocks', 'does', 'donts') if role == 'comp' else ('then',)
+        keys = ('descs', 'terms', 'children', 'mocks', 'does', 'donts') if role == 'comp' else ('then',)
         for key in keys:
             for i, kid in enumerate(node.get(key) or []):
                 kid_path = path + [key, i]

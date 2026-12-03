@@ -1,5 +1,5 @@
 // 스펙 패널: 모듈 패널 자리에서 [모듈 | 스펙] 으로 바꿔 보는 구성요소별 동작 트리
-// 프로젝트 아래 용어와 구성요소, 구성요소 아래 위에서부터 설명, 하위 구성요소, 목업, 하는 것, 하지 않는 것. 화면에 보이는 한 줄이 그 항목의 전부다
+// 프로젝트 아래 용어와 구성요소, 구성요소 아래 위에서부터 설명, 용어, 하위 구성요소, 목업, 하는 것, 하지 않는 것. 화면에 보이는 한 줄이 그 항목의 전부다
 // 설명은 그 구성요소가 무엇인지 적는 글이고, 하는 것(기능)은 만들어야 할 동작이다
 // 하는 것 오른쪽에는 그것이 실행되면 이어서 일어나는 일(then)을 "이어서" 줄로 잇는다
 // 사람은 보는 방식을 바꾸고(선택, 접기, 화면 이동과 확대), 개체를 더블클릭해 글을 고치거나 고른 개체 아래에 자식을 더한다
@@ -118,7 +118,9 @@ function spIndex(s) {
   // p 는 스펙 JSON 안의 자리(['components', 0, 'does', 1] 처럼 키와 순번). 고치거나 더할 때 서버에 그대로 보낸다
   const root = { id: 'root', kind: 'root', p: [], t: spec.title || '', b: spec.summary || '' };
   index.root = root;
-  root.w = (spec.terms || []).map((w, i) => (index[`w:${i}`] = { id: `w:${i}`, kind: 'term', p: ['terms', i], word: w.word, meaning: w.meaning, t: `${w.word}: ${w.meaning}`, parent: root }));
+  // 용어는 프로젝트와 구성요소 아래에 둔다. 노드 이름은 프로젝트 아래면 w:순번, 구성요소 아래면 그 구성요소 이름 뒤에 :w순번
+  const term = (w, id, parent, p) => (index[id] = { id, kind: 'term', p, word: w.word, meaning: w.meaning, t: `${w.word}: ${w.meaning}`, parent });
+  root.w = (spec.terms || []).map((w, i) => term(w, `w:${i}`, root, ['terms', i]));
   const comp = (c, parent, path, p) => {
     const n = { id: `c:${path}`, kind: 'comp', p, t: c.name, parent };
     index[n.id] = n;
@@ -136,6 +138,7 @@ function spIndex(s) {
       return l;
     };
     n.d = (c.descs || []).map(leaf('desc', 'd', 'descs'));
+    n.w = (c.terms || []).map((w, i) => term(w, `${n.id}:w${i}`, n, [...p, 'terms', i]));
     n.m = (c.mocks || []).map(leaf('mock', 'm', 'mocks'));
     n.f = (c.does || []).map((x, i) => doLeaf(x, `${n.id}:f${i}`, n, [...p, 'does', i]));
     n.n = (c.donts || []).map(leaf('dont', 'n', 'donts'));
@@ -144,12 +147,12 @@ function spIndex(s) {
   };
   root.c = (spec.components || []).map((c, i) => comp(c, root, c.name, ['components', i]));
   const stats = { terms: root.w.length, comps: 0, desc: 0, do: 0, dont: 0, mock: 0 };
-  (function walk(list) { list.forEach(c => { stats.comps++; stats.desc += c.d.length; stats.do += spCountDo(c.f); stats.dont += c.n.length; stats.mock += c.m.length; walk(c.c); }); })(root.c);
+  (function walk(list) { list.forEach(c => { stats.comps++; stats.terms += c.w.length; stats.desc += c.d.length; stats.do += spCountDo(c.f); stats.dont += c.n.length; stats.mock += c.m.length; walk(c.c); }); })(root.c);
   return (s._spIx = { src: s.spec, root, index, stats });
 }
 const spCountDo = list => list.reduce((k, l) => k + 1 + spCountDo(l.th), 0);
 // 구성요소 아래 개체 수(하위 구성요소 아래까지)
-const spCountSub = c => c.d.length + c.m.length + spCountDo(c.f) + c.n.length + c.c.reduce((k, s) => k + 1 + spCountSub(s), 0);
+const spCountSub = c => c.d.length + c.w.length + c.m.length + spCountDo(c.f) + c.n.length + c.c.reduce((k, s) => k + 1 + spCountSub(s), 0);
 const spSame = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 // 보낼 것: 사용자가 고치거나 더하거나 지우거나 옮긴 개체 ------------------------------------------------
@@ -163,14 +166,14 @@ const spDoWhere = parent => parent.kind === 'do' ? { label: '이어서 기능', 
 // 구성요소 아래 한 줄 개체의 이름
 const SP_LEAF_LABEL = { desc: '설명', dont: '하지 않는 것', mock: '목업' };
 function spWhereOf(n) {
-  if (n.kind === 'term') return { label: '용어', crumb: '' };
+  if (n.kind === 'term') return { label: '용어', crumb: spCrumb(n.parent) };
   if (n.kind === 'comp') return { label: '구성요소', crumb: spCrumb(n.parent) || '프로젝트' };
   if (n.kind === 'do') return spDoWhere(n.parent);
   return { label: SP_LEAF_LABEL[n.kind], crumb: spCrumb(n.parent) };
 }
 // 고른 개체(parent) 아래에 더할 자식의 자리
 function spWhereNew(parent, kind) {
-  if (kind === 'term') return { label: '용어', crumb: '' };
+  if (kind === 'term') return { label: '용어', crumb: spCrumb(parent) };
   if (kind === 'component') return { label: '구성요소', crumb: spCrumb(parent) || '프로젝트' };
   if (kind === 'do') return spDoWhere(parent);
   return { label: SP_LEAF_LABEL[kind], crumb: spCrumb(parent) };
@@ -377,8 +380,9 @@ function spDrawTree(s) {
         cy += draw ? draw(n, rx, ry) : (row(n, kc, rx, ry, SP_ROW_W, SP_ROW_H), SP_ROW_H);
       });
     };
-    // 위에서부터 설명, 하위 구성요소, 목업, 하는 것, 하지 않는 것
+    // 위에서부터 설명, 용어, 하위 구성요소, 목업, 하는 것, 하지 않는 것. 프로젝트처럼 설명 다음에 용어가 온다
     rows(c.d, 'sp-desc');
+    rows(c.w, 'sp-term');
     c.c.forEach(sub => {
       if (cy > ly) cy += SP_SUB_GAP;
       cy += lay(sub, cx, cy, ox, oy, anchor, SP_GAP);
@@ -437,17 +441,17 @@ function spSelect(id) {
 
 // 고치기와 더하기 ----------------------------------------------------------------
 
-// 고른 개체 아래에 자식을 더하는 단추. 프로젝트에는 용어와 구성요소, 구성요소에는 설명과 구성요소와 기능과 금지(하지 않는 것), 기능에는 이어서 일어나는 기능
+// 고른 개체 아래에 자식을 더하는 단추. 프로젝트에는 용어와 구성요소, 구성요소에는 설명과 용어와 구성요소와 기능과 금지(하지 않는 것), 기능에는 이어서 일어나는 기능
 // 목업은 단추로 더하지 않는다. 어떻게 만들지 설명이 따라야 해서 사용자의 지시로 에이전트가 만들어 등록한다
 const SP_ADDS = {
   root: [['term', '+ 용어'], ['component', '+ 구성요소']],
-  comp: [['desc', '+ 설명'], ['component', '+ 구성요소'], ['do', '+ 기능'], ['dont', '+ 금지']],
+  comp: [['desc', '+ 설명'], ['term', '+ 용어'], ['component', '+ 구성요소'], ['do', '+ 기능'], ['dont', '+ 금지']],
   do: [['do', '+ 이어서 기능']],
 };
 const SP_ADD_HINT = { term: '새 용어 (낱말: 뜻)', component: '새 구성요소 이름', desc: '새 설명 (이 구성요소가 무엇인지)', do: '새 기능', dont: '새 금지 (하지 않는 것)' };
 // 지울 수 있는 개체: 자식이 하나도 없는 구성요소, 이어서 기능이 없는 기능, 설명, 하지 않는 것, 용어. 프로젝트와 목업은 아니다
 function spCanRemove(n) {
-  if (n.kind === 'comp') return !(n.c.length || n.d.length || n.f.length || n.n.length || n.m.length);
+  if (n.kind === 'comp') return !(n.c.length || n.d.length || n.w.length || n.f.length || n.n.length || n.m.length);
   if (n.kind === 'do') return !n.th.length;
   return ['desc', 'dont', 'term'].includes(n.kind);
 }
@@ -611,7 +615,7 @@ async function spRemove(s) {
 // 자기 아래, 지금 부모, 프로젝트는 놓을 자리가 아니다. 구성요소를 빈 곳에 놓으면 지금처럼 화면 배치만 옮긴다
 
 // 종류마다 부모가 될 수 있는 개체
-const SP_PARENTS = { comp: ['root', 'comp'], desc: ['comp'], do: ['comp', 'do'], dont: ['comp'], mock: ['comp'], term: ['root'] };
+const SP_PARENTS = { comp: ['root', 'comp'], desc: ['comp'], do: ['comp', 'do'], dont: ['comp'], mock: ['comp'], term: ['root', 'comp'] };
 const spUnder = (t, n) => { for (let c = t; c; c = c.parent) if (c === n) return true; return false; };
 function spDropTargets(s, n) {
   const ok = SP_PARENTS[n.kind] || [];
@@ -742,7 +746,7 @@ document.addEventListener('keydown', e => {
 // 방향키로 오갈 자식. 화면에 놓인 순서대로다
 function spNavKids(n) {
   if (n.kind === 'root') return [...n.w, ...n.c];
-  if (n.kind === 'comp') return [...n.d, ...n.c, ...n.f, ...n.n];
+  if (n.kind === 'comp') return [...n.d, ...n.w, ...n.c, ...n.f, ...n.n];
   return n.kind === 'do' ? n.th : [];
 }
 // ▾ 단추가 붙는 개체. 구성요소는 목업만 있어도 접힌다

@@ -8,7 +8,7 @@ FILE = 'spec.json'
 # 칸마다 받는 키. 화면에 보이지 않는 칸은 숨은 설명이 되므로 받지 않는다
 TOP_KEYS = {'title', 'summary', 'terms', 'components'}
 TERM_KEYS = {'word', 'meaning'}
-COMP_KEYS = {'name', 'descs', 'mocks', 'does', 'donts', 'children'}
+COMP_KEYS = {'name', 'descs', 'terms', 'mocks', 'does', 'donts', 'children'}
 MOCK_KEYS = {'name', 'href'}
 # 이어서 일어나는 일(then)이 있는 하는 것. 없으면 한 줄 글로 쓴다
 DO_KEYS = {'text', 'then'}
@@ -17,15 +17,16 @@ ROLES = {'components': 'comp', 'children': 'comp', 'descs': 'desc', 'does': 'do'
          'terms': 'term', 'mocks': 'mock'}
 # 고른 개체(종류) 아래에 더할 수 있는 자식(kind) 과 그것을 담는 목록 키. 옮길 수 있는 자리도 이것을 따른다
 ADDS = {('root', 'component'): 'components', ('root', 'term'): 'terms',
-        ('comp', 'component'): 'children', ('comp', 'desc'): 'descs', ('comp', 'do'): 'does', ('comp', 'dont'): 'donts',
-        ('comp', 'mock'): 'mocks', ('do', 'do'): 'then'}
+        ('comp', 'component'): 'children', ('comp', 'desc'): 'descs', ('comp', 'term'): 'terms', ('comp', 'do'): 'does',
+        ('comp', 'dont'): 'donts', ('comp', 'mock'): 'mocks', ('do', 'do'): 'then'}
 # 개체의 종류(role)를 자식으로 더할 때 부르는 이름(kind)
 KINDS = {'comp': 'component', 'desc': 'desc', 'do': 'do', 'dont': 'dont', 'term': 'term', 'mock': 'mock'}
 # 자식으로 치는 목록. 자식이 있는 개체는 지우지 않는다
-KIDS = {'comp': ('children', 'descs', 'mocks', 'does', 'donts'), 'do': ('then',)}
+KIDS = {'comp': ('children', 'descs', 'terms', 'mocks', 'does', 'donts'), 'do': ('then',)}
 
 
 # 프로젝트의 스펙. 스펙 패널이 그리는 모양 그대로다(용어, 구성요소, 설명, 목업, 하는 것, 하지 않는 것)
+# 용어는 프로젝트 아래에도, 그 낱말을 쓰는 구성요소 아래에도 둔다
 # 설명은 그 구성요소가 무엇인지 적는 글이고, 하는 것(기능)은 만들어야 할 동작이다
 # 스펙은 사람이 정하는 것이다. 에이전트의 제안이나 미정 사항을 담는 칸은 두지 않는다(그런 것은 사안으로 주고받는다)
 # 하는 것에는 그것이 실행되면 이어서 일어나는 일을 달고, 그 일도 다시 이어 간다
@@ -76,7 +77,7 @@ class ProjectSpec:
         return self._write(apply)
 
     # 고른 개체(path) 아래에 자식을 더한다. kind: component | desc | do | dont | term | mock
-    # 프로젝트([]) 에는 구성요소와 용어, 구성요소에는 구성요소, 설명, 기능, 하지 않는 것, 목업, 기능에는 이어서 일어나는 기능(then)
+    # 프로젝트([]) 에는 구성요소와 용어, 구성요소에는 구성요소, 설명, 용어, 기능, 하지 않는 것, 목업, 기능에는 이어서 일어나는 기능(then)
     # text 는 한 줄 글. 용어는 {word, meaning}, 목업은 {name, href} 다
     # expect 는 화면이 본 그 개체의 글(seen). 바뀌었으면 더하지 않는다
     # at 이 없으면 목록 끝에 붙이고, 있으면 그 순번에 끼운다(지운 개체를 제자리에 되살릴 때)
@@ -269,12 +270,7 @@ class ProjectSpec:
         for key in ('title', 'summary'):
             if key in spec and not isinstance(spec[key], str):
                 raise ValueError(f'{key}: 글이어야 한다')
-        for i, term in enumerate(self._list(spec, 'terms', '')):
-            where = f'terms[{i}]'
-            self._check_keys(term, TERM_KEYS, where)
-            for key in TERM_KEYS:
-                if not isinstance(term.get(key), str):
-                    raise ValueError(f'{where}.{key}: 글이어야 한다')
+        self._check_terms(spec, '')
         for i, comp in enumerate(self._list(spec, 'components', '')):
             self._check_comp(comp, f'components[{i}]')
 
@@ -282,6 +278,7 @@ class ProjectSpec:
         self._check_keys(comp, COMP_KEYS, where)
         if not isinstance(comp.get('name'), str):
             raise ValueError(f'{where}.name: 글이어야 한다')
+        self._check_terms(comp, where)
         for i, mock in enumerate(self._list(comp, 'mocks', where)):
             self._check_keys(mock, MOCK_KEYS, f'{where}.mocks[{i}]')
             for key in MOCK_KEYS:
@@ -295,6 +292,14 @@ class ProjectSpec:
                     raise ValueError(f'{where}.{key}[{i}]: 한 줄 글이어야 한다')
         for i, child in enumerate(self._list(comp, 'children', where)):
             self._check_comp(child, f'{where}.children[{i}]')
+
+    def _check_terms(self, obj: dict, where: str) -> None:
+        for i, term in enumerate(self._list(obj, 'terms', where)):
+            at = f'{where + "." if where else ""}terms[{i}]'
+            self._check_keys(term, TERM_KEYS, at)
+            for key in TERM_KEYS:
+                if not isinstance(term.get(key), str):
+                    raise ValueError(f'{at}.{key}: 글이어야 한다')
 
     def _check_do(self, line, where: str) -> None:
         if isinstance(line, str):

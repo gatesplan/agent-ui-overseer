@@ -318,6 +318,30 @@ def test_descs_under_components(tmp_path):
     assert spec.read()['status'] == 'error'
 
 
+# 용어는 프로젝트 아래에도, 그 낱말을 쓰는 구성요소 아래에도 둔다. 기능 아래에는 두지 않는다
+def test_terms_under_components(tmp_path):
+    write(tmp_path, cart_spec())
+    spec = ProjectSpec(tmp_path)
+    got = spec.add(['components', 0], '장바구니', 'term', {'word': ' 담기 ', 'meaning': '상품을 장바구니에 넣는 것'})
+    assert got['path'] == ['components', 0, 'terms', 0]
+    assert stored(tmp_path)['components'][0]['terms'] == [{'word': '담기', 'meaning': '상품을 장바구니에 넣는 것'}]
+    assert spec.add(['components', 0, 'does', 0], '상품을 담는다', 'term', {'word': '재고', 'meaning': '남은 수량'})['status'] == 'error'
+    # 용어만 남은 구성요소도 자식이 있어 지우지 않는다
+    spec.add(['components', 0, 'children', 0], '쿠폰', 'term', {'word': '할인', 'meaning': '깎아 주는 값'})
+    assert '자식이 있는' in spec.remove(['components', 0, 'children', 0], '쿠폰')['message']
+    # 프로젝트와 구성요소 사이를 오간다
+    assert spec.move(['terms', 0], '주문', ['components', 0], '장바구니')['path'] == ['components', 0, 'terms', 1]
+    assert 'terms' not in stored(tmp_path)
+    assert spec.move(['components', 0, 'terms', 0], '담기', [], '가게')['path'] == ['terms', 0]
+    assert spec.remove(['components', 0, 'children', 0, 'terms', 0], '할인')['status'] == 'ok'
+    s = stored(tmp_path)
+    assert s['terms'] == [{'word': '담기', 'meaning': '상품을 장바구니에 넣는 것'}]
+    assert s['components'][0]['terms'] == [{'word': '주문', 'meaning': '고른 상품 묶음'}]
+    assert 'terms' not in s['components'][0]['children'][0]
+    write(tmp_path, {'components': [{'name': '가', 'terms': [{'word': '낱말'}]}]})
+    assert 'components[0].terms[0]' in spec.read()['message']
+
+
 def move_spec():
     return {'title': '가게',
             'components': [

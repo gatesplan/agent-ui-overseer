@@ -83,6 +83,20 @@ def test_desc_by_number(tmp_path):
     assert stored(tmp_path)['components'][1]['descs'] == ['주문 값을 받는다']
 
 
+# 구성요소 아래 용어는 그 구성요소 번호 뒤에 w 번호로 붙는다. 스펙 패널처럼 설명 다음, 하위 구성요소 앞에 보인다
+def test_terms_under_components_by_number(tmp_path):
+    mcp = tools(tmp_path)
+    assert mcp.spec_add('c1', 'term', '담기: 상품을 넣는 것') == '더함: c1.w1 담기: 상품을 넣는 것'
+    assert mcp.spec_view('c1').split('\n')[:4] == ['c1 장바구니', '  c1.d1 고른 상품을 모아 둔다', '  c1.w1 담기: 상품을 넣는 것', '  c1.c1 쿠폰']
+    assert mcp.spec_edit('c1.w1', '담기: 상품을 장바구니에 넣는 것') == 'c1.w1: "담기: 상품을 넣는 것" → "담기: 상품을 장바구니에 넣는 것"'
+    assert mcp.spec_move('w1', 'c2').startswith('옮김: w1 → c2.w1 주문: 고른 상품 묶음')
+    assert mcp.spec_move('c1.w1', '').startswith('옮김: c1.w1 → w1 담기')
+    assert mcp.spec_add('c1.f1', 'term', '재고: 남은 수량').startswith('실패:')
+    s = stored(tmp_path)
+    assert s['terms'] == [{'word': '담기', 'meaning': '상품을 장바구니에 넣는 것'}]
+    assert s['components'][1]['terms'] == [{'word': '주문', 'meaning': '고른 상품 묶음'}]
+
+
 # 개체를 자식째 다른 개체 아래로 옮긴다. 돌려주는 글에 새 번호가 있다
 def test_move_by_number(tmp_path):
     mcp = tools(tmp_path)
