@@ -261,3 +261,16 @@ def test_model_route_passes_only_listed_values(tmp_path):
 
     asyncio.run(scenario())
     assert tab.values == ['fable']
+
+
+# 결정에 딸린 코멘트는 화면이 쓰는 칸만 남긴다. 글이 빈 코멘트와 코멘트 없는 결정은 뺀다
+def test_comments_keep_known_fields_only():
+    rows = [
+        {'id': '1S-1-1', 'action': 'comment', 'note': '', 'comments': [
+            {'n': 2, 'start': 4, 'end': 9, 'quote': '새 값', 'before': '가격은 ', 'after': '', 'text': '왜?', 'extra': 'x'},
+            {'n': 3, 'start': 1, 'end': 2, 'quote': '가', 'text': '  '}, 'junk']},
+        {'id': '1S-1-2', 'action': 'approve', 'note': ''},
+        {'id': '1S-1-3', 'action': 'hold', 'note': '', 'comments': []},
+    ]
+    assert OverseerServer._comments(rows) == {
+        '1S-1-1': [{'n': 2, 'start': 4, 'end': 9, 'quote': '새 값', 'before': '가격은 ', 'after': '', 'text': '왜?'}]}

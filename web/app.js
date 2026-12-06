@@ -4,8 +4,9 @@
 'use strict';
 
 // close: 보류함에서 닫음. 에이전트에게 보내지 않는 패널 처리
-// explain: 이해가 안 되니 빠진 정보를 더해 다시 써 달라는 요청. 결정이 아니라서 처리 단추 줄 옆에 따로 둔다
-const LABEL = { answer: '답변', approve: '승인', revise: '수정', hold: '보류', reject: '기각', confirm: '확인', close: '닫음', explain: '설명 더 자세히' };
+// comment: 처리를 고르지 않고 카드 글에 코멘트만 달아 보낸 것
+// explain: 예전 기록의 '설명 더 자세히'. 지금은 카드 글 코멘트가 대신한다. 지난 기록을 읽을 때만 쓴다
+const LABEL = { answer: '답변', approve: '승인', revise: '수정', hold: '보류', reject: '기각', confirm: '확인', close: '닫음', comment: '코멘트', explain: '설명 더 자세히' };
 // 사안 종류별 처리 버튼. 두 번째 값은 의견 필수 여부(칩을 고르거나 선택지 행을 고르면 의견 없이도 된다)
 // 보류는 단추가 아니라 칩이다. 제안은 수정 밑, 질문은 기각 밑에 있다
 const ACTIONS = {
@@ -14,6 +15,8 @@ const ACTIONS = {
   제안: [['approve', false], ['revise', true], ['reject', false]],
   // 보고는 확인만. 덧붙일 말은 확인의 의견칸에 쓴다
   보고: [['confirm', false]],
+  // 답변: 카드 글에 단 코멘트 하나에 대한 답. 확인만 한다. 더 물을 것은 답 글에 다시 코멘트를 단다
+  답변: [['confirm', false]],
 };
 // 처리를 고르면 그 밑에 뜨는 칩. 자주 쓰던 말이라 칩만 골라도 보낸다. '보류' 칩은 처리를 보류로 바꾼다
 const HOLD_CHIP = '보류';
@@ -25,7 +28,6 @@ const PLACEHOLDER = {
   answer: '답변 (필수)', approve: '조건이나 고칠 점 (선택). 반영해서 바로 진행한다', hold: '보류 메모 (선택, 전송 안 함)',
   revise: '더 생각해 볼 점. 칩만 골라도 된다',
   reject: '덧붙일 말 (선택)', confirm: '덧붙일 말 (선택)', choice: '덧붙일 말 (선택)',
-  explain: '어디를 모르겠는지 (선택). 카드 글을 끌어서 고르면 그 말을 묻는다',
 };
 // 본문의 선택지 줄 `C1. 내용`. 카드 안에서 누를 수 있는 행으로 그리고, 본문에서는 뺀다
 const CHOICE_LINE = /^\s*C(\d+)\.\s+(.+?)\s*$/;
@@ -36,8 +38,8 @@ const TAGS = { W: '용어', D: '결정 기록' };
 const WRAPUP = '정리: 이 세션에서 내가 결정한 것 중 기록이 없으면 다음 세션이 다르게 판단할 것만 [D], [W] 사안으로 올려 줘. 근거 사안 ID를 붙여서.';
 // 정리 턴 표시. 문구가 바뀌어도 예전 정리 턴을 알아보도록 줄 머리로 찾는다
 const WRAPUP_LINE = /^정리: /m;
-// 턴 안 정렬: 보고, 질문, 제안. 규약 밖 종류는 맨 뒤
-const KIND_ORDER = { 보고: 0, 질문: 1, 제안: 2 };
+// 턴 안 정렬: 답변, 보고, 질문, 제안. 규약 밖 종류는 맨 뒤
+const KIND_ORDER = { 답변: 0, 보고: 1, 질문: 2, 제안: 3 };
 const FONT_KEYS = { cur: '커맨드 카드', prev: '지난 턴 카드', head: '턴 머리', map: '모듈 카드' };
 const FONT_DEFAULT = { cur: 16, prev: 14, head: 14, map: 12 };
 
@@ -103,6 +105,13 @@ function mockSessions() {
   return list;
 }
 
+// 서버에 남겨 둔 작성 중인 처리. 없어진 처리 '설명 더 자세히'를 골라 둔 것은 고르지 않은 것으로 되돌린다
+function draftDecisions(saved) {
+  const out = saved || {};
+  Object.values(out).forEach(d => { if (d && d.action === 'explain') d.action = ''; });
+  return out;
+}
+
 // 서버 탭 상태를 화면 세션으로. 작성 중인 처리, 의견, 추가 지시는 화면이 주인이라 처음 한 번만 서버 초안에서 읽는다
 // turns: mergeTurns 로 이어 붙인 턴
 function fromServer(t, prev, turns) {
@@ -110,7 +119,7 @@ function fromServer(t, prev, turns) {
   return {
     ...blank, ...t,
     turns,
-    decisions: prev ? prev.decisions : (d.decisions || {}),
+    decisions: prev ? prev.decisions : draftDecisions(d.decisions),
     summary: prev ? prev.summary : (d.summary || {}),
     extra: prev ? prev.extra : (d.extra || ''),
     wrapup: prev ? prev.wrapup : !!d.wrapup,
@@ -154,6 +163,8 @@ const ui = {
   past: false, unveil: new Set(), extraOpen: false,
   // 보내기 요청이 오가는 중인 탭, 모델 목록을 연 탭
   sending: null, modelMenu: null,
+  // 쓰고 있는 카드 글 코멘트 { tab, id, n, start, end, quote, before, after, text }. n 이 0 이면 새 코멘트
+  cmt: null,
   // 띄우면서 터미널 창을 연 탭. 시작 훅이 오면 접고, 사용자가 직접 여닫으면 그대로 둔다
   autoTerm: null,
   // 모듈 패널: 고정한 모듈, 탭별 펼친 중첩 모듈, 책임 카드 창
@@ -338,9 +349,17 @@ function needsNote(item, action) {
   const a = actionsFor(item).find(([k]) => k === action);
   return a ? a[1] : false;
 }
-// 의견이 꼭 필요한 처리도 칩이나 선택지 행을 골랐으면 의견 없이 보낸다
-const filled = (item, d) => !!(d.note.trim() || d.chip || (d.choice && choiceOf(item, d.choice)));
-function isValid(item, d) { return d && d.action && (!needsNote(item, d.action) || filled(item, d)); }
+// 카드 글의 한 부분에 단 코멘트 [{ n, start, end, quote, before, after, text }]
+// n: 사안 안의 번호(c1), start·end: 카드 글에서 고른 자리, quote: 고른 말, before·after: 그 문단의 앞뒤 글
+const commentsOf = d => (d && d.comments) || [];
+// 보낼 처리. 처리를 고르지 않고 코멘트만 달았으면 comment
+const actOf = d => (d && (d.action || (commentsOf(d).length ? 'comment' : ''))) || '';
+const oneLine = t => String(t).replace(/\s+/g, ' ').trim();
+const clip = (t, n) => (t.length > n ? `${t.slice(0, n)}…` : t);
+// 의견이 꼭 필요한 처리도 칩이나 선택지 행을 골랐거나 코멘트를 달았으면 의견 없이 보낸다
+const filled = (item, d) => !!(d.note.trim() || d.chip || (d.choice && choiceOf(item, d.choice)) || commentsOf(d).length);
+// 처리를 고르지 않아도 코멘트를 달았으면 보낼 수 있다
+function isValid(item, d) { return !!d && (d.action ? !needsNote(item, d.action) || filled(item, d) : commentsOf(d).length > 0); }
 function isHeld(s, id) { return s.sent[id]?.action === 'hold'; }
 // 전송 대기: 안 보낸 것 중 처리 완료, 또는 보류했던 것을 다른 처리로 바꾼 것
 function isReady(s, item) {
@@ -429,14 +448,14 @@ function summaryNote(s) { return s.running ? '' : (s.summary[lastTurnId(s)] || '
 // 덧붙인 말 없이 확인만 한 사안. 한 줄 `확인: #a, #b` 로 묶어 보낸다. 에이전트가 하나씩 답하며 늘어지지 않게
 function bareConfirm(s, i) {
   const d = s.decisions[i.id];
-  return isReady(s, i) && d.action === 'confirm' && !d.note.trim();
+  return isReady(s, i) && d.action === 'confirm' && !d.note.trim() && !commentsOf(d).length;
 }
 
 // 처리 한 줄의 화살표 뒤: `승인`, `기각(필요 없음): 덧붙인 말`, `승인 C2 커밋하고 푸시한다`, `보류`. 보류 메모는 보내지 않는다
+// 처리 없이 코멘트만 단 사안은 `코멘트`
 function decisionTail(item, d) {
   if (d.action === 'hold') return '보류';
-  // 설명 더 자세히: 고른 말이 있으면 `설명 더 자세히: "열린 것" 덧붙인 말`
-  if (d.action === 'explain' && d.quote) return `${LABEL.explain}: "${d.quote}"${d.note.trim() ? ` ${d.note.trim()}` : ''}`;
+  if (!d.action) return LABEL.comment;
   const c = d.choice && choiceOf(item, d.choice);
   const head = `${LABEL[d.action]}${d.chip ? `(${d.chip})` : ''}${c ? ` C${c.n} ${c.text}` : ''}`;
   return d.note.trim() ? `${head}: ${d.note.trim()}` : head;
@@ -445,9 +464,16 @@ function decisionTail(item, d) {
 function decisionNote(item, d) {
   const c = d.action !== 'hold' && d.choice && choiceOf(item, d.choice);
   const tag = d.action === 'hold' ? '' : d.chip || (c ? `C${c.n} ${c.text}` : '');
-  const quote = d.action === 'explain' && d.quote ? `"${d.quote}"` : '';
-  return [tag && `(${tag})`, quote, d.note.trim()].filter(Boolean).join(' ');
+  return [tag && `(${tag})`, d.note.trim()].filter(Boolean).join(' ');
 }
+// 코멘트 줄: `  c1 "고른 말" → 코멘트`. 사안 줄 바로 아래에 붙는다. 고른 말은 60자까지. 보류한 사안의 코멘트는 보내지 않는다
+const sentComments = d => (d.action === 'hold' ? [] : commentsOf(d));
+const commentLines = d => sentComments(d).map(c => `  c${c.n} "${clip(oneLine(c.quote), 60)}" → ${oneLine(c.text)}`);
+// 서버에 남길 결정. 코멘트는 결정과 함께 남아 답변 카드가 그 문단과 코멘트를 다시 보여 준다
+const decisionRows = (s, ready) => ready.map(i => {
+  const d = s.decisions[i.id];
+  return { id: i.id, action: actOf(d), note: decisionNote(i, d), comments: sentComments(d) };
+});
 
 function compose(s) {
   const lines = [];
@@ -456,7 +482,7 @@ function compose(s) {
   for (const i of allItems(s).filter(i => isReady(s, i) && !bareConfirm(s, i))) {
     const d = s.decisions[i.id];
     const head = `${isHeld(s, i.id) ? '보류 해제: ' : ''}#${i.id} ${label(i)} ${i.title}`;
-    lines.push(`${head} → ${decisionTail(i, d)}`);
+    lines.push(`${head} → ${decisionTail(i, d)}`, ...commentLines(d));
   }
   if (confirmed.length) lines.push(`확인: ${confirmed.join(', ')} 사안 종료됨.`);
   lines.push(...mapLines(s));
@@ -530,8 +556,9 @@ function renderUsage() {
 function stateChip(s, item) {
   const st = statusOf(s, item);
   const d = st === 'done' || st === 'held' ? s.sent[item.id] : s.decisions[item.id];
-  if (!d || !d.action) return '';
-  return `<span class="state s-${d.action} ${st === 'done' || st === 'held' ? 'sent' : ''}">${LABEL[d.action]}</span>`;
+  const a = actOf(d);
+  if (!a) return '';
+  return `<span class="state s-${a} ${st === 'done' || st === 'held' ? 'sent' : ''}">${LABEL[a]}</span>`;
 }
 
 // 보존 사안을 승인하거나 답해서 보냈으면 영속 지식에 들어간 것으로 본다
@@ -599,7 +626,7 @@ function decideBlock(s, item) {
   if (!editable(s, item.id)) {
     const sd = s.sent[item.id];
     // 이번에 보낸 것은 칩과 고른 행을 따로 들고 있다. 다시 켠 뒤에는 기록의 의견에 이미 붙어 있다
-    const note = sd.chip || sd.choice || sd.quote ? decisionNote(item, sd) : sd.note;
+    const note = sd.chip || sd.choice ? decisionNote(item, sd) : sd.note;
     return `<div class="sent-note"><b>${LABEL[sd.action]}</b>${note ? ` · ${esc(note)}` : ''}</div>`;
   }
   const d = s.decisions[item.id] || { action: '', note: '' };
@@ -610,12 +637,10 @@ function decideBlock(s, item) {
   const k = choicesOf(item).length;
   const on = a => !d.choice && (d.action === a || (d.action === 'hold' && group === a));
   return `<div class="decide">
-    <div class="seg-line"><div class="seg">${actionsFor(item).map(([a], n) =>
+    <div class="seg">${actionsFor(item).map(([a], n) =>
       `<button class="a-${a} ${on(a) ? 'on' : ''}" data-act="${a}" data-id="${item.id}">${LABEL[a]}<kbd>${k + n + 1}</kbd>${n || k ? '' : '<span class="kbd-or">|</span><kbd>Enter</kbd>'}</button>`).join('')}</div>
-      <button class="explain ${d.action === 'explain' ? 'on' : ''}" data-act="explain" data-id="${item.id}" title="이해가 안 되면 빠진 정보를 더해 다시 써 달라고 한다. 카드 글을 끌어서 고르면 그 말을 묻는다">${LABEL.explain}</button></div>
     ${chips.length ? `<div class="chips">${chips.map(c =>
       `<button class="chip a-${group} ${(c === HOLD_CHIP ? d.action === 'hold' : d.chip === c) ? 'on' : ''}" data-chip="${esc(c)}" data-id="${item.id}">${esc(c)}</button>`).join('')}</div>` : ''}
-    ${d.action === 'explain' && d.quote ? `<div class="quote">고른 말: <b>"${esc(d.quote)}"</b></div>` : ''}
     ${d.action ? `<textarea class="note ${required ? 'required' : ''}" data-note="${item.id}" placeholder="${esc(PLACEHOLDER[d.choice ? 'choice' : d.action])}">${esc(d.note)}</textarea>
     <div class="hint" data-hint="${item.id}">${noteHint(item, d)}</div>` : ''}
   </div>`;
@@ -634,6 +659,17 @@ function choiceRows(s, item) {
   }).join('')}</div>`;
 }
 
+// 답변 사안이 가리키는 코멘트. 제목은 코멘트 번호(`c1`), 출처는 코멘트를 단 사안이다. 찾지 못하면 null 이고 보통 카드로 그린다
+function answered(s, item) {
+  if (item.kind !== '답변' || !item.parent) return null;
+  const m = item.title.match(/^c\s*(\d+)/i);
+  return (m && commentsOf(s.sent[item.parent]).find(c => c.n === Number(m[1]))) || null;
+}
+// 답변 카드 윗부분: 코멘트를 단 문단(고른 말은 칠한다)과 그 밑의 코멘트 메모지. 에이전트는 답만 쓰고 이 부분은 패널이 남겨 둔 것으로 그린다
+function answerHead(c) {
+  return `<div class="cmt-ctx">${esc(c.before)}<mark>${esc(c.quote)}</mark>${esc(c.after)}</div><div class="cmt-note under">${esc(c.text)}</div>`;
+}
+
 // 선택된 카드 머리 오른쪽 끝에만 보이는 선택 해제 버튼
 const UNPICK = `<button class="unpick" data-unpick title="선택 해제 (Esc)" aria-label="선택 해제"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="8" cy="8" r="6"/><path d="M3.8 12.2 12.2 3.8"/></svg></button>`;
 
@@ -642,6 +678,7 @@ const UNPICK = `<button class="unpick" data-unpick title="선택 해제 (Esc)" a
 function card(s, item, isCur, prefix = 'c', veil = false) {
   const open = isCur || ui.open.has(item.id);
   const mods = itemModules(s, item);
+  const asked = answered(s, item);
   const body = splitChoices(item.body).body;
   const held = veil ? `<div class="veil"><div class="veil-title"><span>TURN ${turnOf(item.id)}</span> - ${esc(item.title)}</div>
       <div class="veil-why ${s.sent[item.id]?.note ? '' : 'none'}">${esc(s.sent[item.id]?.note || '보류 이유 없음')}</div>
@@ -654,10 +691,10 @@ function card(s, item, isCur, prefix = 'c', veil = false) {
         ${item.parent ? `<button class="parent" data-jump="${item.parent}" title="출처 사안">← #${item.parent}</button>` : ''}
         <span class="spacer"></span>${keptBadge(s, item)}${stateChip(s, item)}${isCur ? '' : '<span class="chev">›</span>'}${UNPICK}
       </div>
-      <div class="title">${esc(item.title)}</div>
+      ${asked ? `<div class="title cmt-title">${esc(clip(oneLine(asked.text), 80))}</div>` : `<div class="title">${esc(item.title)}</div>`}
       ${mods.length ? `<div class="mods">${mods.map(m => `<button data-mod="${esc(m)}" title="모듈 패널에서 보기">${(([p, n]) => `${mpPkgHead(s, p, 'mod-pkg')}${esc(n)}`)(mpSplit(s, m))}</button>`).join('')}</div>` : ''}
     </div>
-    ${open ? `<div class="card-body"><div class="md">${md(item.tag ? body.replace(BASIS, '').replace(REPLACES, '') : body)}</div>${choiceRows(s, item)}${basisBlock(s, item)}${veil ? '' : decideBlock(s, item)}</div>` : ''}${held}
+    ${open ? `<div class="card-body">${asked ? answerHead(asked) : ''}<div class="md">${md(item.tag ? body.replace(BASIS, '').replace(REPLACES, '') : body)}</div>${choiceRows(s, item)}${basisBlock(s, item)}${veil ? '' : decideBlock(s, item)}</div>` : ''}${held}
   </article>`;
 }
 
@@ -1062,6 +1099,7 @@ function render({ keepScroll = true } = {}) {
     box.scrollTop = saved.top;
   });
   showFocus();
+  paintComments();
 }
 
 // 선택 표시. 화면은 스크롤하지 않고, 이어진 카드만 밝히고 나머지는 흐린다
@@ -1154,7 +1192,7 @@ async function send() {
   const msg = compose(s);
   const ready = allItems(s).filter(i => isReady(s, i));
   if (LIVE) {
-    const decisions = ready.map(i => ({ id: i.id, action: s.decisions[i.id].action, note: decisionNote(i, s.decisions[i.id]) }));
+    const decisions = decisionRows(s, ready);
     if (summaryNote(s)) decisions.push({ id: `sum-${lastTurnId(s)}`, action: 'feedback', note: summaryNote(s) });
     ui.sending = s.id;
     renderKeepFocus();
@@ -1164,7 +1202,7 @@ async function send() {
     s = sessions.find(x => x.id === s.id);
     if (!res || !s) { render(); return; }
   }
-  ready.forEach(i => { s.sent[i.id] = { ...s.decisions[i.id] }; ui.open.delete(i.id); });
+  ready.forEach(i => { s.sent[i.id] = { ...s.decisions[i.id], action: actOf(s.decisions[i.id]) }; ui.open.delete(i.id); });
   if (summaryNote(s)) { s.summarySent[lastTurnId(s)] = summaryNote(s); s.summary[lastTurnId(s)] = ''; }
   s.log.push(msg);
   s.running = msg;
@@ -1192,13 +1230,13 @@ async function clearContext() {
   if (todo.length) msg.push(`미처리 ${todo.length}건${keep ? `(보존 사안 ${keep}건)` : ''}은 보류로 넘긴다.`);
   if (!confirm(msg.join('\n'))) return;
   if (LIVE) {
-    const decisions = ready.map(i => ({ id: i.id, action: s.decisions[i.id].action, note: decisionNote(i, s.decisions[i.id]) }));
+    const decisions = decisionRows(s, ready);
     if (summaryNote(s)) decisions.push({ id: `sum-${lastTurnId(s)}`, action: 'feedback', note: summaryNote(s) });
     const res = await api(`/api/tabs/${s.id}/clear`, 'POST', { decisions });
     s = sessions.find(x => x.id === s.id);
     if (!res || !s) return;
   }
-  ready.forEach(i => { s.sent[i.id] = { ...s.decisions[i.id] }; ui.open.delete(i.id); });
+  ready.forEach(i => { s.sent[i.id] = { ...s.decisions[i.id], action: actOf(s.decisions[i.id]) }; ui.open.delete(i.id); });
   todo.forEach(i => { s.sent[i.id] = { action: 'hold', note: '' }; ui.open.delete(i.id); });
   ui.unveil.clear();
   if (summaryNote(s)) { s.summarySent[lastTurnId(s)] = summaryNote(s); s.summary[lastTurnId(s)] = ''; }
@@ -1249,7 +1287,7 @@ function refreshLive(s, id) {
 function applyFonts() {
   for (const [k, v] of Object.entries(ui.fs)) document.documentElement.style.setProperty(`--fs-${k}`, `${v}px`);
   fitNotes();
-  requestAnimationFrame(() => { showFocus(); mpRepaint(); });
+  requestAnimationFrame(() => { showFocus(); mpRepaint(); paintComments(); });
 }
 
 // 입력 칸 높이는 CSS field-sizing 이 내용에 맞춘다. 지원하지 않는 브라우저에서만 여기서 잰다
@@ -1303,7 +1341,23 @@ function unpick() {
 document.addEventListener('keydown', e => {
   // 터미널 창 안의 키는 전부 claude 로 간다. Tab, Esc 도 거기서 쓰인다
   if (e.target.closest?.('#term, dialog')) return;
+  // 코멘트 입력칸: Ctrl+Enter 로 마치고 Esc 로 그만둔다. Enter 는 줄바꿈이고, 그 밖의 키는 입력칸이 그대로 받는다
+  if (e.target === cmtInput) {
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.shiftKey) { e.preventDefault(); cmtCommit(); }
+    else if (e.key === 'Escape') { e.preventDefault(); cmtClose(); }
+    return;
+  }
   const typing = e.target.closest?.('textarea, input, select');
+  // 코멘트 입력칸이 떠 있으면 글자 키는 그 칸으로 간다. 누른 글자는 그대로 들어간다
+  // 뜨자마자 초점을 옮기지 않는 것은 고른 글을 그대로 복사(Ctrl+C)할 수 있게 하려는 것이다
+  if (ui.cmt && !typing && !e.ctrlKey && !e.altKey && !e.metaKey) {
+    if (e.key === 'Escape') { e.preventDefault(); cmtClose(); return; }
+    if (e.key.length === 1 || e.key === 'Process' || e.key === 'Enter') {
+      if (e.key === 'Enter') e.preventDefault();
+      cmtInput.focus({ preventScroll: true });
+      return;
+    }
+  }
   if (e.key === 'Tab' && !e.ctrlKey && !e.altKey) {
     e.preventDefault();
     switchTab(e.shiftKey ? -1 : 1);
@@ -1445,7 +1499,7 @@ function act(e) {
     const d = s.decisions[t.dataset.id] ||= { action: '', note: '' };
     // 켜진 단추(보류 칩을 고른 동안의 수정 포함)를 다시 누르면 끈다. 처리를 바꾸면 칩과 고른 행은 비운다
     const was = !d.choice && chipGroup(item, d) === t.dataset.act;
-    Object.assign(d, { action: was ? '' : t.dataset.act, chip: '', choice: 0, quote: '' });
+    Object.assign(d, { action: was ? '' : t.dataset.act, chip: '', choice: 0 });
     saveDraft(s);
     render();
     // 모바일은 입력칸에 초점이 가면 화면 키보드가 올라온다. 내용이 꼭 필요한 처리일 때만 옮긴다
@@ -1459,7 +1513,7 @@ function act(e) {
     const d = s.decisions[t.dataset.id] ||= { action: '', note: '' };
     const n = Number(t.dataset.choice);
     if (d.choice === n) Object.assign(d, { action: '', choice: 0 });
-    else Object.assign(d, { action: item.kind === '질문' ? 'answer' : 'approve', choice: n, chip: '', quote: '' });
+    else Object.assign(d, { action: item.kind === '질문' ? 'answer' : 'approve', choice: n, chip: '' });
     saveDraft(s);
     render();
   }
@@ -1505,42 +1559,276 @@ document.addEventListener('input', e => {
   saveDraft(s);
 });
 
-// 카드 글을 끌어서 고르면 고른 곳 위에 '설명 더 자세히' 단추를 띄운다. 커맨드 패널의 아직 보내지 않은 카드에서만
-const selBtn = document.createElement('button');
-selBtn.className = 'selbtn';
-selBtn.textContent = LABEL.explain;
-selBtn.hidden = true;
-document.body.appendChild(selBtn);
-let selPick = null;
-let selTimer = null;
-function onSelection() {
+// 카드 글 코멘트 ------------------------------------------------------------
+// 카드 글을 끌어서 고르면 그 위에 말풍선 입력칸이 뜬다. Ctrl+Enter 로 마치면 고른 글을 칠하고 그 위에 노란 메모지를 붙인다
+// 커맨드 패널의 아직 보내지 않은 사안 카드에서만 단다. 보낸 카드의 메모지는 보기만 한다
+// 입력칸은 다시 그려도 쓰던 글과 커서가 남게 문서 바로 아래에 하나만 두고 고른 글을 따라다닌다. 메모지는 카드 안에 둔다
+
+// 고른 글이 든 문단이나 항목. 답변 카드가 이 단위로 글을 다시 보여 준다
+const CMT_BLOCK = 'p, li, td, th, pre';
+// 문단이 길면 고른 말 앞뒤로 이만큼만 남긴다
+const CMT_CTX = 400;
+// 터치 화면: 고른 글 위에는 브라우저의 복사 메뉴가 뜨니 입력칸을 아래에 둔다
+const COARSE = matchMedia('(pointer: coarse)');
+const cmtForm = document.createElement('div');
+cmtForm.className = 'cmt-form';
+cmtForm.hidden = true;
+cmtForm.innerHTML = `<div class="cmt-quote"></div>
+  <textarea data-cmt-input rows="3" placeholder="이 부분에 대한 코멘트" aria-label="고른 글에 대한 코멘트"></textarea>
+  <div class="cmt-foot"><span>Ctrl+Enter 완료 · Esc 취소</span><button type="button" data-cmt-done>완료</button></div>`;
+document.body.appendChild(cmtForm);
+const cmtInput = cmtForm.querySelector('textarea');
+const cmtTyped = () => !!(ui.cmt && cmtInput.value.trim());
+// 띄어쓰기와 줄바꿈을 빼고 견준다. 문단 사이 줄바꿈은 카드 글에는 없고 고른 말에만 있다
+const cmtBare = t => t.replace(/\s+/g, '');
+
+// 카드 글(.md)의 글자 자리 start~end 를 Range 로. 글이 달라져 자리가 없으면 null
+function cmtRange(mdEl, start, end) {
+  const walker = document.createTreeWalker(mdEl, NodeFilter.SHOW_TEXT);
+  const range = document.createRange();
+  let pos = 0;
+  let began = false;
+  let node;
+  while ((node = walker.nextNode())) {
+    const len = node.data.length;
+    if (!began && start < pos + len) { range.setStart(node, start - pos); began = true; }
+    if (began && end <= pos + len) { range.setEnd(node, end - pos); return range; }
+    pos += len;
+  }
+  return null;
+}
+
+// 고른 자리가 걸친 문단(항목)의 글을 고른 말과 그 앞뒤로 나눈다. 문단을 여럿 걸치면 문단 사이에 줄을 바꾼다
+// 하위 항목이 있는 항목은 그 항목의 글만 본다. 하위 항목까지 고르면 거기까지 넣는다
+function cmtContext(mdEl, start, end) {
+  const walker = document.createTreeWalker(mdEl, NodeFilter.SHOW_TEXT);
+  const parts = [];
+  let pos = 0;
+  let node;
+  while ((node = walker.nextNode())) {
+    parts.push({ block: node.parentElement.closest(CMT_BLOCK) || mdEl, text: node.data, from: pos });
+    pos += node.data.length;
+  }
+  const hit = parts.filter(p => p.from < end && p.from + p.text.length > start);
+  if (!hit.length) return null;
+  const first = parts.findIndex(p => p.block === hit[0].block);
+  const last = parts.findLastIndex(p => p.block === hit[hit.length - 1].block);
+  let before = '';
+  let quote = '';
+  let after = '';
+  let prev = null;
+  for (const p of parts.slice(first, last + 1)) {
+    const br = prev && p.block !== prev ? '\n' : '';
+    prev = p.block;
+    const a = Math.max(0, Math.min(p.text.length, start - p.from));
+    const b = Math.max(0, Math.min(p.text.length, end - p.from));
+    if (p.from >= end) after += br;
+    else if (p.from > start) quote += br;
+    else before += br;
+    before += p.text.slice(0, a);
+    quote += p.text.slice(a, b);
+    after += p.text.slice(b);
+  }
+  if (before.length > CMT_CTX) before = `…${before.slice(-CMT_CTX)}`;
+  if (after.length > CMT_CTX) after = `${after.slice(0, CMT_CTX)}…`;
+  return { quote, before, after };
+}
+
+// 지금 고른 글로 새 코멘트를 시작한다. 코멘트를 달 수 없는 곳이면 아무 일도 하지 않는다
+// 입력칸만 띄우고 초점은 옮기지 않는다. 초점을 옮기면 고른 글이 풀려 복사하거나 범위를 다듬을 수 없다. 글자를 치거나 칸을 누르면 옮겨 간다
+function cmtPick() {
   const s = cur();
   const sel = getSelection();
-  const text = sel && !sel.isCollapsed ? sel.toString().replace(/\s+/g, ' ').trim() : '';
-  const md = text ? sel.anchorNode?.parentElement?.closest('.col-cur .card[data-id]:not(.held-card) .md') : null;
-  const id = md?.closest('.card[data-id]').dataset.id;
-  if (!md || !md.contains(sel.focusNode) || !s || !editable(s, id)) { selBtn.hidden = true; selPick = null; return; }
-  const r = sel.getRangeAt(0).getBoundingClientRect();
-  selPick = { id, quote: text.length > 60 ? `${text.slice(0, 60)}…` : text };
-  selBtn.style.left = `${Math.max(8, Math.min(r.left, innerWidth - 180))}px`;
-  selBtn.style.top = `${Math.max(8, r.top - 38)}px`;
-  selBtn.hidden = false;
+  if (!s || !sel || sel.isCollapsed || !sel.rangeCount) return;
+  const r = sel.getRangeAt(0);
+  const el = r.startContainer.nodeType === 1 ? r.startContainer : r.startContainer.parentElement;
+  const mdEl = el?.closest('.col-cur .card[data-id]:not(.held-card) .card-body > .md');
+  if (!mdEl || !mdEl.contains(r.endContainer)) return;
+  const id = mdEl.closest('.card').dataset.id;
+  if (!findItem(s, id) || !editable(s, id)) return;
+  const raw = r.toString();
+  if (!raw.trim()) return;
+  const lead = document.createRange();
+  lead.selectNodeContents(mdEl);
+  lead.setEnd(r.startContainer, r.startOffset);
+  const start = lead.toString().length + raw.length - raw.trimStart().length;
+  const end = start + raw.trim().length;
+  const now = ui.cmt;
+  if (now && now.id === id && now.start === start && now.end === end) return;
+  const ctx = cmtContext(mdEl, start, end);
+  if (!ctx) return;
+  ui.cmt = { tab: s.id, id, n: 0, start, end, ...ctx, text: '' };
+  cmtOpen(false);
 }
-const queueSelection = () => { clearTimeout(selTimer); selTimer = setTimeout(onSelection, 200); };
-document.addEventListener('selectionchange', queueSelection);
-// 카드를 누르면 기둥이 저절로 움직이기도 한다. 스크롤이 멎으면 고른 글 위치를 다시 잡는다
-document.addEventListener('scroll', () => { if (!selBtn.hidden) { selBtn.hidden = true; queueSelection(); } }, true);
-// 단추를 눌러도 고른 글이 풀리지 않게 한다
-selBtn.addEventListener('mousedown', e => e.preventDefault());
-selBtn.addEventListener('click', () => {
+
+function cmtOpen(focus) {
+  const c = ui.cmt;
+  cmtForm.querySelector('.cmt-quote').textContent = `"${clip(oneLine(c.quote), 60)}"`;
+  cmtInput.value = c.text;
+  cmtForm.hidden = false;
+  paintComments();
+  if (focus && ui.cmt) {
+    cmtInput.focus({ preventScroll: true });
+    cmtInput.setSelectionRange(cmtInput.value.length, cmtInput.value.length);
+  }
+}
+
+function cmtClose(repaint = true) {
+  ui.cmt = null;
+  cmtForm.hidden = true;
+  cmtInput.value = '';
+  if (document.activeElement === cmtInput) cmtInput.blur();
+  if (repaint) paintComments();
+}
+
+// 입력을 마친다. 글이 비었으면 새 코멘트는 그만두고, 고치던 코멘트는 지운다
+function cmtCommit() {
   const s = cur();
-  if (!selPick || !s) return;
-  const d = s.decisions[selPick.id] ||= { action: '', note: '' };
-  Object.assign(d, { action: 'explain', chip: '', choice: 0, quote: selPick.quote });
-  selBtn.hidden = true;
-  getSelection().removeAllRanges();
+  const c = ui.cmt;
+  if (!s || !c) return;
+  const text = cmtInput.value.trim();
+  const d = s.decisions[c.id] ||= { action: '', note: '' };
+  const rest = commentsOf(d).filter(x => x.n !== c.n);
+  if (text) {
+    const n = c.n || Math.max(0, ...commentsOf(d).map(x => x.n)) + 1;
+    rest.push({ n, start: c.start, end: c.end, quote: c.quote, before: c.before, after: c.after, text });
+  }
+  d.comments = rest.sort((a, b) => a.n - b.n);
+  cmtClose(false);
   saveDraft(s);
   render();
+}
+
+// 메모지를 눌러 다시 고친다. 쓰던 코멘트가 있으면 먼저 마친다
+function cmtEdit(id, n) {
+  if (cmtTyped()) cmtCommit();
+  const s = cur();
+  const c = commentsOf(s?.decisions[id]).find(x => x.n === n);
+  if (!c || !editable(s, id)) return;
+  ui.cmt = { tab: s.id, id, ...c };
+  cmtOpen(true);
+}
+
+function cmtRemove(id, n) {
+  const s = cur();
+  const d = s?.decisions[id];
+  if (!d) return;
+  if (ui.cmt && ui.cmt.id === id && ui.cmt.n === n) cmtClose(false);
+  d.comments = commentsOf(d).filter(x => x.n !== n);
+  saveDraft(s);
+  render();
+}
+
+// 입력칸을 고른 글 위에 둔다. 위에 자리가 없거나 터치 화면이면 아래에 둔다. 꼬리는 고른 글의 첫머리를 가리킨다
+function cmtPlace() {
+  const c = ui.cmt;
+  if (!c) return;
+  const mdEl = document.getElementById(`c-${c.id}`)?.querySelector('.card-body > .md');
+  const rects = mdEl ? cmtRange(mdEl, c.start, c.end)?.getClientRects() : null;
+  if (!rects || !rects.length) { cmtClose(false); return; }
+  const first = rects[0];
+  const last = rects[rects.length - 1];
+  const w = cmtForm.offsetWidth;
+  const h = cmtForm.offsetHeight;
+  const below = COARSE.matches || first.top - h - 10 < 8;
+  const anchor = below ? last.left : first.left;
+  const left = Math.max(8, Math.min(anchor, innerWidth - w - 8));
+  const top = below ? Math.min(last.bottom + 10, innerHeight - h - 8) : first.top - h - 10;
+  cmtForm.classList.toggle('below', below);
+  cmtForm.style.left = `${left}px`;
+  cmtForm.style.top = `${Math.max(8, top)}px`;
+  cmtForm.style.setProperty('--tail', `${Math.max(10, Math.min(anchor - left + 10, w - 22))}px`);
+}
+
+// 코멘트를 단 글을 칠하고 그 위에 메모지를 붙인다. 카드를 다시 그릴 때마다, 글 배치가 바뀔 때마다 부른다
+// 칠은 카드 글을 고치지 않는 CSS 강조(::highlight)로 한다. 지원하지 않는 브라우저에서는 메모지만 보인다
+function paintComments() {
+  const s = cur();
+  const main = $('#main');
+  main.querySelectorAll('.cmt-note.over').forEach(el => el.remove());
+  const c = ui.cmt;
+  // 탭을 옮겼거나 그 사안을 보냈으면 쓰던 코멘트를 닫는다
+  if (c && (!s || s.id !== c.tab || !findItem(s, c.id) || !editable(s, c.id))) cmtClose(false);
+  const marks = [];
+  const drafts = [];
+  if (s) main.querySelectorAll('.card[data-id]:not(.held-card):not(.summary)').forEach(card => {
+    const id = card.dataset.id;
+    const live = editable(s, id);
+    const list = commentsOf(live ? s.decisions[id] : s.sent[id]);
+    const drafting = ui.cmt && ui.cmt.id === id && card.id === `c-${id}`;
+    if (!list.length && !drafting) return;
+    const mdEl = card.querySelector('.card-body > .md');
+    if (!mdEl) return;
+    const body = mdEl.parentElement;
+    if (drafting) {
+      const r = cmtRange(mdEl, ui.cmt.start, ui.cmt.end);
+      if (r) drafts.push(r);
+    }
+    for (const x of list) {
+      // 입력칸에서 고치고 있는 코멘트는 메모지를 잠깐 뗀다
+      if (drafting && ui.cmt.n === x.n) continue;
+      const r = cmtRange(mdEl, x.start, x.end);
+      // 카드 글 그리는 법이 바뀌어 자리가 어긋났으면 엉뚱한 글을 칠하지 않는다
+      if (!r || cmtBare(r.toString()) !== cmtBare(x.quote)) continue;
+      marks.push(r);
+      const rect = r.getClientRects()[0];
+      if (!rect) continue;
+      const note = document.createElement('div');
+      note.className = `cmt-note over ${live ? 'cmt-live' : ''}`;
+      note.dataset.cmt = `${id}:${x.n}`;
+      note.innerHTML = live
+        ? `<button type="button" class="cmt-text" title="눌러서 고친다">${esc(x.text)}</button><button type="button" class="cmt-x" data-cmt-del title="코멘트 지우기" aria-label="코멘트 지우기">×</button>`
+        : `<span class="cmt-text">${esc(x.text)}</span>`;
+      body.appendChild(note);
+      const box = body.getBoundingClientRect();
+      const left = Math.max(0, Math.min(rect.left - box.left, body.clientWidth - note.offsetWidth));
+      note.style.left = `${left}px`;
+      note.style.top = `${rect.top - box.top - 7}px`;
+      note.style.setProperty('--tail', `${Math.max(8, Math.min(rect.left - box.left - left + 8, note.offsetWidth - 18))}px`);
+    }
+  });
+  if (window.Highlight && CSS.highlights) {
+    CSS.highlights.set('cmt', new Highlight(...marks));
+    CSS.highlights.set('cmt-draft', new Highlight(...drafts));
+  }
+  cmtPlace();
+}
+
+// 글 고르기가 끝난 때를 잡는다. 마우스는 단추를 뗄 때, 키보드와 터치는 고른 범위가 잠시 멈췄을 때
+// 쓰던 코멘트가 있으면 새로 고른 글로 바꾸지 않는다. 비어 있으면 새로 고른 글로 옮겨 간다
+let cmtDown = false;
+let cmtTimer = 0;
+function cmtQueue(ms) {
+  clearTimeout(cmtTimer);
+  cmtTimer = setTimeout(() => { if (!cmtDown && !cmtTyped()) cmtPick(); }, ms);
+}
+document.addEventListener('pointerdown', e => {
+  if (e.target.closest?.('.cmt-form')) return;
+  cmtDown = true;
+  // 빈 입력칸은 다른 곳을 누르면 닫는다
+  if (ui.cmt && !cmtTyped()) cmtClose();
+}, true);
+document.addEventListener('pointerup', e => {
+  cmtDown = false;
+  if (!e.target.closest?.('.cmt-form')) cmtQueue(0);
+}, true);
+document.addEventListener('pointercancel', () => { cmtDown = false; }, true);
+document.addEventListener('selectionchange', () => { if (!cmtDown && document.activeElement !== cmtInput) cmtQueue(400); });
+cmtInput.addEventListener('input', () => { if (ui.cmt) ui.cmt.text = cmtInput.value; cmtPlace(); });
+// 기둥을 스크롤하면 입력칸이 고른 글을 따라간다. scroll 은 버블링이 없어 캡처로 받는다
+let cmtFrame = 0;
+document.addEventListener('scroll', () => {
+  if (!ui.cmt || cmtFrame) return;
+  cmtFrame = requestAnimationFrame(() => { cmtFrame = 0; cmtPlace(); });
+}, true);
+document.addEventListener('click', e => {
+  if (e.target.closest('[data-cmt-done]')) { cmtCommit(); return; }
+  const note = e.target.closest('.cmt-note.cmt-live');
+  if (!note) return;
+  const at = note.dataset.cmt.lastIndexOf(':');
+  const id = note.dataset.cmt.slice(0, at);
+  const n = Number(note.dataset.cmt.slice(at + 1));
+  if (e.target.closest('[data-cmt-del]')) cmtRemove(id, n); else cmtEdit(id, n);
 });
 
 document.addEventListener('change', e => {
@@ -1973,6 +2261,7 @@ function showTerm(s) {
 
 window.addEventListener('resize', () => {
   fitNotes();
+  requestAnimationFrame(paintComments);
   const t = ui.cur && terms[ui.cur];
   if (t && ui.term && !MOBILE.matches) t.fit.fit();
 });
@@ -2014,6 +2303,6 @@ async function boot() {
   ui.cur = sessions.some(s => s.id === last) ? last : sessions[0]?.id ?? null;
   applyFonts();
   render({ keepScroll: false });
-  document.fonts?.ready.then(showFocus);
+  document.fonts?.ready.then(() => { showFocus(); paintComments(); });
 }
 boot();

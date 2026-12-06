@@ -88,3 +88,14 @@ def test_rows_read_only_the_appended_tail(tmp_path):
     # 파일이 줄면 처음부터 다시 읽는다
     path.write_text('{"type": "session", "session": 1, "tab": "t2"}\n', encoding='utf-8')
     assert j.decisions() == [] and j.owner(1) == 't2'
+
+
+# 카드 글에 단 코멘트는 결정 줄에 함께 남고 마지막 결정으로 돌아온다. 코멘트 없는 결정에는 칸이 없다
+def test_comments_are_kept_with_the_decision(tmp_path):
+    j = ProjectJournal(tmp_path)
+    j.open_session('a', 't', 'startup')
+    comment = {'n': 1, 'start': 3, 'end': 8, 'quote': '새 값으로', 'before': '가격은 ', 'after': ' 바꾼다', 'text': '왜?'}
+    j.add_decisions([('1S-1-1', 'comment', ''), ('1S-1-2', 'approve', '')], 3, {'1S-1-1': [comment], '1S-9-9': [comment]})
+    assert j.sent()['1S-1-1']['comments'] == [comment]
+    assert 'comments' not in j.sent()['1S-1-2']
+    assert ProjectJournal(tmp_path).sent()['1S-1-1']['comments'] == [comment]

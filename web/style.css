@@ -18,6 +18,10 @@
   --ok: #7ed3a5;
   --hold: #e6b04a;
   --rej: #ef6e62;
+  /* 카드 글 코멘트의 메모지. 테마와 상관없이 노란 종이에 검은 글씨 */
+  --cmt: #ffe873;
+  --cmt-ink: #2b2600;
+  --cmt-sub: #5c5200;
   /* 사용량 막대의 행 색. 주간 전체 파랑, 모델별 주간 빨강, 5시간 초록. 반투명하게 겹쳐 둘 다 보이게 한다 */
   --usage-all: #3d8bff;
   --usage-model: #ff4141;
@@ -254,6 +258,7 @@ code { font-family: var(--font-mono); font-size: .9em; padding: 0 4px; backgroun
 .card.k-질문 { --kc: var(--q); }
 .card.k-제안 { --kc: var(--p); }
 .card.k-보고 { --kc: var(--r); }
+.card.k-답변 { --kc: var(--cmt); }
 .card.st-done { opacity: .72; }
 .card.st-todo { border-color: color-mix(in srgb, var(--kc) 45%, var(--line)); }
 .card.active { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
@@ -280,12 +285,16 @@ code { font-family: var(--font-mono); font-size: .9em; padding: 0 4px; backgroun
 .state.s-reject { color: var(--rej); }
 .state.s-revise { color: var(--accent); }
 .state.s-close { color: var(--muted); }
+.state.s-comment { color: var(--cmt); }
+/* 예전 기록의 '설명 더 자세히' */
+.state.s-explain { color: var(--accent); }
 /* 보류함 */
 .state.sent::after { content: " / 전송"; opacity: .7; }
 .chev { flex: none; color: var(--muted); font-family: var(--font-mono); transition: transform .15s; }
 .card.open .chev { transform: rotate(90deg); color: var(--accent); }
 
-.card-body { display: none; padding: 0 14px 14px; }
+/* 코멘트 메모지가 카드 글의 고른 자리에 붙도록 기준을 잡는다 */
+.card-body { position: relative; display: none; padding: 0 14px 14px; }
 .card.open .card-body { display: block; }
 .md { font-size: 0.929em; color: color-mix(in srgb, var(--text) 88%, var(--muted)); }
 .md p { margin: 0 0 6px; }
@@ -341,18 +350,53 @@ kbd.hk {
 .note:focus { outline: none; border-color: var(--accent); box-shadow: inset 0 -2px 0 var(--accent); }
 .note.required:placeholder-shown { border-color: color-mix(in srgb, var(--rej) 70%, transparent); }
 .hint { min-height: 1em; margin-top: 4px; font: 0.786em var(--font-body); color: var(--rej); }
-/* 처리 단추 줄 오른쪽의 '설명 더 자세히'. 결정이 아니라서 점선으로 따로 둔다 */
-.seg-line { display: flex; gap: 6px; }
-.seg-line .seg { flex: 1; min-width: 0; }
-.explain { flex: none; padding: 5px 10px; border: 1px dashed var(--line-strong); background: transparent; color: var(--muted); font-size: 0.857em; }
-.explain:hover { border-color: var(--accent); color: var(--text); }
-.explain.on { border-style: solid; border-color: var(--accent); color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); font-weight: 600; }
-.state.s-explain { color: var(--accent); }
-.quote { margin-top: 10px; font-size: 0.893em; color: var(--muted); }
-.quote b { color: var(--accent); font-weight: 600; }
-/* 카드 글을 고르면 그 위에 뜨는 단추 */
-.selbtn { position: fixed; z-index: 50; padding: 4px 10px; border: 1px solid var(--accent); background: var(--panel-2); color: var(--accent); font-size: 13px; box-shadow: 0 4px 14px rgba(0, 0, 0, .4); }
-.selbtn[hidden] { display: none; }
+/* 카드 글 코멘트: 고른 글을 칠하고 그 위에 노란 메모지를 말풍선처럼 붙인다
+   칠은 카드 글을 고치지 않는 CSS 강조다. ::highlight 는 변수를 못 읽는 브라우저가 있어 색을 그대로 적는다(--cmt 와 같은 색) */
+::highlight(cmt) { background-color: rgba(255, 232, 115, .34); }
+::highlight(cmt-draft) { background-color: rgba(255, 232, 115, .6); }
+.cmt-note {
+  max-width: min(260px, 100%); padding: 5px 9px 6px; border-radius: 2px;
+  background: var(--cmt); color: var(--cmt-ink); font: 0.857em/1.45 var(--font-body);
+  white-space: pre-wrap; overflow-wrap: anywhere; box-shadow: 0 5px 14px rgba(0, 0, 0, .45);
+}
+/* 꼬리. --tail 은 메모지 왼쪽 끝에서 고른 글 첫머리까지의 거리 */
+.cmt-note::after { content: ""; position: absolute; left: var(--tail, 12px); width: 9px; height: 9px; background: inherit; transform: rotate(45deg); }
+/* 카드 글 위의 메모지. 고른 글 첫 줄 바로 위에 뜬다 */
+/* 메모지에서 끌기 시작해도 카드 글이 골라지지 않게 한다 */
+.cmt-note.over { position: absolute; z-index: 3; transform: translateY(-100%); display: flex; align-items: flex-start; gap: 2px; user-select: none; -webkit-user-select: none; }
+.cmt-note.over.cmt-live { padding-right: 3px; }
+.cmt-note.over::after { bottom: -4px; }
+.cmt-note.over:hover { z-index: 4; }
+.cmt-text { flex: 1; min-width: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; white-space: pre-wrap; overflow-wrap: anywhere; }
+.cmt-x { flex: none; width: 20px; height: 20px; padding: 0; border: 0; background: none; color: var(--cmt-sub); font-size: 15px; line-height: 1; }
+.cmt-x:hover { color: var(--cmt-ink); }
+/* 답변 카드: 코멘트를 단 문단(고른 말은 칠한다), 그 밑에 코멘트 메모지, 그 아래에 답 */
+.cmt-ctx {
+  padding: 6px 10px; border: 1px solid var(--line); background: color-mix(in srgb, var(--bg) 60%, var(--panel));
+  font-size: 0.857em; color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.cmt-ctx mark { background: rgba(255, 232, 115, .34); color: var(--text); }
+.cmt-note.under { position: relative; display: table; margin: 9px 0 10px; }
+.cmt-note.under::after { top: -4px; }
+/* 답변 카드의 제목은 코멘트 글이다. 펼친 카드는 메모지로 보이니 접힌 카드에서만 보인다 */
+.card.open .cmt-title { display: none; }
+/* 코멘트 입력칸. 고른 글 위에 말풍선으로 뜬다. 위에 자리가 없으면 아래(.below) */
+.cmt-form {
+  position: fixed; z-index: 60; width: 280px; max-width: calc(100vw - 16px); padding: 8px 10px; border-radius: 2px;
+  background: #fff3a6; color: var(--cmt-ink); font: 13px/1.45 var(--font-body); box-shadow: 0 8px 22px rgba(0, 0, 0, .6);
+  user-select: none; -webkit-user-select: none;
+}
+.cmt-form[hidden] { display: none; }
+.cmt-form::after { content: ""; position: absolute; left: var(--tail, 12px); bottom: -5px; width: 10px; height: 10px; background: inherit; transform: rotate(45deg); }
+.cmt-form.below::after { bottom: auto; top: -5px; }
+.cmt-quote { margin-bottom: 4px; font-size: 12px; color: var(--cmt-sub); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cmt-form textarea {
+  display: block; width: 100%; min-height: 3lh; max-height: 40vh; field-sizing: content; resize: none;
+  padding: 0; border: 0; outline: none; background: transparent; color: inherit; font: 14px/1.45 var(--font-body);
+}
+.cmt-form textarea::placeholder { color: #7a6f1f; }
+.cmt-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 6px; font-size: 12px; color: var(--cmt-sub); }
+.cmt-foot button { padding: 1px 9px; border: 1px solid var(--cmt-sub); border-radius: 3px; background: none; color: var(--cmt-ink); font-size: 12px; }
 /* 처리 밑의 칩: 자주 쓰던 말. 칩만 골라도 보낸다 */
 .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
 .chip { --ac: var(--accent); padding: 2px 12px; border: 1px solid var(--line-strong); border-radius: 999px; background: transparent; color: var(--muted); font-size: 0.893em; }

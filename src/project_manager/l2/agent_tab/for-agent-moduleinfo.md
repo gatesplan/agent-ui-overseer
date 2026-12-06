@@ -39,11 +39,12 @@ child_env(environ: dict[str, str], tab_id: str, project: str | None = None) -> d
 poll() -> bool
     새 훅 기록이 붙었거나 프로세스가 끝났으면 True.
 
-async send(message: str, decisions: list[tuple[str, str, str]]) -> None
+async send(message: str, decisions: list[tuple[str, str, str]], comments: dict[str, list[dict]] | None = None) -> None
     raise RuntimeError    # 프로세스가 꺼져 있거나 시작 중(starting)일 때
     결정(과 takeovers)을 저장하고 메시지를 붙여넣은 뒤 SUBMIT_DELAY 뒤에 Enter 를 친다.
+    comments: {사안 ID: [카드 글의 한 부분에 단 코멘트]}. 결정과 함께 세션 이력에 남기고 state() 의 sent 로 돌아간다.
 
-async clear(decisions: list[tuple[str, str, str]]) -> list[str]
+async clear(decisions: list[tuple[str, str, str]], comments: dict[str, list[dict]] | None = None) -> list[str]
     raise RuntimeError    # 프로세스가 꺼져 있거나 시작 중(starting)이거나 에이전트가 작업 중일 때
     결정 저장 후 /clear. 결정(과 takeovers)을 메시지 없이 세션 이력에 쓰고(에이전트에게 보내지 않음) sync_records 한다.
     결정도 보낸 결정도 없는 사안은 hold 로 남긴다. 그다음 `/clear` 를 치고 SUBMIT_DELAY 뒤에 Enter. 보류로 넘긴 사안 ID 반환.

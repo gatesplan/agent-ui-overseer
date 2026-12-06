@@ -30,11 +30,12 @@ owner(n) -> str | None
 attach(n, session_id, source=None) -> None
 write_turn(turn) -> bool
     지난번에 쓴 내용(TURN_KEYS 만)과 같으면 쓰지 않는다. 다시 연 객체도 파일에서 읽어 비교한다.
-add_decisions(decisions: list[(사안 ID, 처리, 사유)], message=None) -> None
+add_decisions(decisions: list[(사안 ID, 처리, 사유)], message=None, comments=None) -> None
+    comments: {사안 ID: [코멘트]}. 카드 글의 한 부분에 단 코멘트. 있는 사안은 결정 줄에 함께 남긴다.
 add_module_change(n, event) -> None
 decisions(sessions=None) -> list[dict]
 sent(sessions=None) -> dict[str, dict]
-    사안마다 마지막 결정 {action, note, at}.
+    사안마다 마지막 결정 {action, note, at}. 코멘트를 단 결정이면 comments 도 있다.
 history(item_id) -> list[dict]
 turns(n) -> list[dict]
 items() -> dict[str, dict]

@@ -9,7 +9,7 @@ sources:
 ## ItemSplitter
 
 ### Properties
-KINDS: tuple[str, ...]    # 규약 종류: 질문, 제안, 보고
+KINDS: tuple[str, ...]    # 규약 종류: 질문, 제안, 보고, 답변(코멘트에 대한 답)
 
 ### Methods
 

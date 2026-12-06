@@ -91,13 +91,18 @@ class ProjectJournal:
         return True
 
     # 사용자 결정. decisions: [(사안 ID, 처리, 사유)]. 사안이 난 세션의 파일에 쓴다. message: 실어 보낸 메시지 ID(패널에서만 내린 결정이면 None)
-    def add_decisions(self, decisions: list[tuple[str, str, str]], message: int | None = None) -> None:
+    # comments: {사안 ID: [카드 글의 한 부분에 단 코멘트]}. 코멘트가 있는 사안은 결정 줄에 함께 남긴다
+    def add_decisions(self, decisions: list[tuple[str, str, str]], message: int | None = None,
+                      comments: dict[str, list[dict]] | None = None) -> None:
         at = self._now()
         for item_id, action, note in decisions:
             n = self.session_number(item_id)
             if n is None:
                 continue
-            self._append(n, {'type': 'decision', 'item': item_id, 'action': action, 'note': note, 'message': message, 'at': at})
+            row = {'type': 'decision', 'item': item_id, 'action': action, 'note': note, 'message': message, 'at': at}
+            if comments and comments.get(item_id):
+                row['comments'] = comments[item_id]
+            self._append(n, row)
 
     # 모듈 책임이 바뀐 사건. event: {module, before, after, request, turn}. 그때의 세션 파일에 쓴다
     def add_module_change(self, n: int, event: dict) -> None:
@@ -107,9 +112,14 @@ class ProjectJournal:
     def decisions(self, sessions: list[int] | set[int] | None = None) -> list[dict]:
         return [r for n in self._pick(sessions) for r in self._rows(n) if r.get('type') == 'decision']
 
-    # 사안마다 마지막 결정 {action, note, at}
+    # 사안마다 마지막 결정 {action, note, at}. 코멘트를 단 결정이면 comments 도 있다
     def sent(self, sessions: list[int] | set[int] | None = None) -> dict[str, dict]:
-        return {r['item']: {'action': r['action'], 'note': r.get('note') or '', 'at': r.get('at')} for r in self.decisions(sessions)}
+        out = {}
+        for r in self.decisions(sessions):
+            out[r['item']] = {'action': r['action'], 'note': r.get('note') or '', 'at': r.get('at')}
+            if r.get('comments'):
+                out[r['item']]['comments'] = r['comments']
+        return out
 
     # 사안 하나에 내린 결정 이력
     def history(self, item_id: str) -> list[dict]:

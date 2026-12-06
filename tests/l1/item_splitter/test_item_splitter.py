@@ -52,3 +52,10 @@ def test_tag_without_kind_is_proposal():
 def test_several_parents_are_cut_from_title():
     _, items = ItemSplitter().split("### [제안][W] 공용 모듈: 아래 층 (← #4-7, #5-6)\n")
     assert (items[0].title, items[0].parent) == ("공용 모듈: 아래 층", "4-7")
+
+
+# 코멘트에 대한 답: 제목은 코멘트 번호, 출처는 코멘트를 단 사안
+def test_answer_to_a_comment_is_a_known_kind():
+    _, items = ItemSplitter().split("### [답변] c2 (← #1S-2-3)\n먼저 담은 것도 바뀐다\n")
+    assert (items[0].kind, items[0].known_kind, items[0].title, items[0].parent) == ("답변", True, "c2", "1S-2-3")
+    assert items[0].body == "먼저 담은 것도 바뀐다"

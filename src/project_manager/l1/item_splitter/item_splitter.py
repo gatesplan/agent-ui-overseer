@@ -5,7 +5,8 @@ from ...l0.item import Item
 
 # 응답 텍스트를 `### [종류] 제목` 단위 사안으로 나눈다
 class ItemSplitter:
-    KINDS = ('질문', '제안', '보고')
+    # 답변: 사용자가 카드 글에 단 코멘트 하나에 대한 답. 제목은 코멘트 번호(`c1`)
+    KINDS = ('질문', '제안', '보고', '답변')
     HEADING = re.compile(r'^#{2,4}\s*\[([^\]]+)\]\s*(.+?)\s*$')
     FENCE = re.compile(r'^\s*(```|~~~)')
     # 출처가 여럿이면 `(← #1S-4-7, #1S-5-6)`. parent 는 첫 출처

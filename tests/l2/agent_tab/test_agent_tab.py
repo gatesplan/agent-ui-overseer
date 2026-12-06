@@ -310,3 +310,15 @@ def test_set_model_types_model_command_and_pick_lasts_until_next_answer(tmp_path
         f.write(json.dumps({'event': 'turn', 'session_id': 's', 'text': 'z', 'items': [], 'usage': {'model': 'claude-fable-5-2', 'calls': 1}}) + '\n')
     tab.poll()
     assert (tab.state()['model'], tab.state()['modelPick']) == ('claude-fable-5-2', None)
+
+
+# 카드 글에 단 코멘트는 결정과 함께 남아 화면 상태의 sent 로 돌아간다. 답변 카드가 그 문단과 코멘트를 다시 보여 준다
+def test_comments_sent_with_decisions_come_back_in_state(tmp_path):
+    captures, project, store = setup(tmp_path, [{'kind': '제안', 'title': '가', 'body': ''}, {'kind': '보고', 'title': '나', 'body': ''}])
+    tab = AgentTab('t', project, '', store, captures)
+    tab.pty = FakePty()
+    comment = {'n': 1, 'start': 0, 'end': 2, 'quote': '가격', 'before': '', 'after': '은 새 값', 'text': '왜?'}
+    asyncio.run(tab.send('보낸 말', [('1S-1-1', 'comment', ''), ('1S-1-2', 'confirm', '')], {'1S-1-1': [comment]}))
+    sent = tab.state()['sent']
+    assert (sent['1S-1-1']['action'], sent['1S-1-1']['comments']) == ('comment', [comment])
+    assert 'comments' not in sent['1S-1-2']

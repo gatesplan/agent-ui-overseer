@@ -121,3 +121,21 @@ def test_module_history_with_package_prefix(tmp_path):
         text = q.module(name)
         assert '# engine/l0.money 책임 이력' in text and 'harness' not in text
     assert q.module('l0.money').count('책임 이력') == 2 and q.module('money').count('책임 이력') == 2
+
+
+# 처리 없이 코멘트만 단 것은 결정이 아니다. 처리와 함께 단 코멘트는 그 결정 줄 끝에 붙는다
+def test_comments_follow_the_decision_and_comment_only_is_not_a_decision(tmp_path):
+    project = ProjectKey.of(str(tmp_path / 'proj'))
+    j = ProjectJournal(project)
+    n = j.open_session('s', 't1', 'startup')
+    j.write_turn({'id': f'{n}S-1', 'session': n, 'turn': 1, 'at': '2026-10-09T01:00', 'prompt': '', 'preamble': '', 'files': [],
+                  'items': [{'id': '1S-1-1', 'kind': '제안', 'title': '가격을 덮어쓴다', 'body': ''},
+                            {'id': '1S-1-2', 'kind': '제안', 'title': '커밋한다', 'body': ''}]})
+    comment = {'n': 1, 'start': 0, 'end': 5, 'quote': '5개  모두\n1,200원', 'before': '', 'after': '', 'text': '먼저 담은\n것도?'}
+    j.add_decisions([('1S-1-1', 'comment', ''), ('1S-1-2', 'revise', '다시')], 1, {'1S-1-1': [comment], '1S-1-2': [comment]})
+    q = ArchiveQuery(RecordStore(), str(tmp_path / 'proj'))
+    listed = q.decisions()
+    assert '#1S-1-1' not in listed
+    assert '#1S-1-2 [제안] 커밋한다 → 수정: 다시 [코멘트: "5개 모두 1,200원" → 먼저 담은 것도?]' in listed
+    assert '#1S-1-1 [제안] 가격을 덮어쓴다 → 코멘트 [코멘트: "5개 모두 1,200원" → 먼저 담은 것도?]' in q.decisions(action='comment')
+    assert '#1S-1-2' in q.decisions(query='먼저 담은')

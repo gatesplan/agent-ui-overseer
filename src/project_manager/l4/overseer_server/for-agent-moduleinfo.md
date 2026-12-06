@@ -28,8 +28,8 @@ GET    /api/projects            {roots: [{root, dirs: [{name, path}]}], default_
 POST   /api/tabs                {cwd | create: {root, name}, rows, cols, skip_permissions} 새 탭. create 면 Projects 안에 폴더를 만들어 연다
 POST   /api/tabs/{id}/resume    {rows, cols} 이어서 띄우기
 DELETE /api/tabs/{id}           세션 끝내고 탭 닫기
-POST   /api/tabs/{id}/send      {message, decisions: [{id, action, note}]} 결정 저장 후 붙여넣기 전송
-POST   /api/tabs/{id}/clear     {decisions: [{id, action, note}]} 결정을 패널에만 저장하고 /clear. 미처리 사안은 보류로. {held, tab}
+POST   /api/tabs/{id}/send      {message, decisions: [{id, action, note, comments}]} 결정 저장 후 붙여넣기 전송. comments 는 카드 글의 한 부분에 단 코멘트 [{n, start, end, quote, before, after, text}]
+POST   /api/tabs/{id}/clear     {decisions: [{id, action, note, comments}]} 결정을 패널에만 저장하고 /clear. 미처리 사안은 보류로. {held, tab}
 POST   /api/tabs/{id}/model     {value} 터미널에 `/model <value>` 를 친다. 받은 모델 목록에 없는 값이면 400, 작업 중이면 409
 PUT    /api/tabs/{id}/draft     작성 중 초안 저장
 POST   /api/tabs/{id}/records/retire {ref, reason} 기록 창의 폐기. 그 탭 프로젝트의 유효한 기록만, 아니면 400. 그 기록이 적용되는 탭들에 상태를 알린다

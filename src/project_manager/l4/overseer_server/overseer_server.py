@@ -338,13 +338,26 @@ class OverseerServer:
         await self._broadcast({'type': 'closed', 'id': tab_id})
         return web.json_response({'ok': True})
 
-    # 전송: message 는 화면이 조립한 전송 시안, decisions 는 [{id, action, note}]
+    # 결정에 딸린 코멘트 {사안 ID: [{n, start, end, quote, before, after, text}]}. 화면이 쓰는 칸만 남긴다
+    # n: 사안 안의 코멘트 번호, start·end: 카드 글에서 고른 자리, quote: 고른 말, before·after: 그 문단의 앞뒤 글, text: 코멘트
+    @staticmethod
+    def _comments(rows: list[dict]) -> dict[str, list[dict]]:
+        out = {}
+        for d in rows:
+            kept = [{**{k: int(c.get(k) or 0) for k in ('n', 'start', 'end')},
+                     **{k: str(c.get(k) or '') for k in ('quote', 'before', 'after', 'text')}}
+                    for c in d.get('comments') or [] if isinstance(c, dict) and str(c.get('text') or '').strip()]
+            if kept:
+                out[d['id']] = kept
+        return out
+
+    # 전송: message 는 화면이 조립한 전송 시안, decisions 는 [{id, action, note, comments}]
     async def _send(self, request: web.Request) -> web.Response:
         tab = self._tab(request)
         body = await request.json()
         decisions = [(d['id'], d['action'], d.get('note', '')) for d in body.get('decisions', [])]
         try:
-            await tab.send(body['message'], decisions)
+            await tab.send(body['message'], decisions, self._comments(body.get('decisions', [])))
         except RuntimeError as e:
             return web.json_response({'error': str(e)}, status=409)
         await self._announce(tab)
@@ -357,7 +370,7 @@ class OverseerServer:
         body = await request.json()
         decisions = [(d['id'], d['action'], d.get('note', '')) for d in body.get('decisions', [])]
         try:
-            held = await tab.clear(decisions)
+            held = await tab.clear(decisions, self._comments(body.get('decisions', [])))
         except RuntimeError as e:
             return web.json_response({'error': str(e)}, status=409)
         await self._announce(tab)

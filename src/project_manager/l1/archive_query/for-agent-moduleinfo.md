@@ -23,6 +23,8 @@ record(ref: str) -> str
 decisions(query: str = '', action: str = '', limit: int = 20) -> str
     지난 사안과 사용자가 보낸 마지막 결정을 최근 순으로. action 으로 처리 종류(reject 면 기각된 것과 사유만).
     한 줄: `- 날짜 #<사안> [종류][D] 제목 → 처리: 의견`. 상위 폴더 사안은 `#gatesplan/5S-2-1`. limit 를 넘으면 남은 건수를 알린다.
+    카드 글에 단 코멘트가 있으면 줄 끝에 `[코멘트: "고른 말" → 코멘트; …]` 를 붙인다. 처리 없이 코멘트만 단 것(comment)과
+    예전 기록의 '설명 더 자세히'(explain)는 결정이 아니라서 action 으로 따로 물을 때만 나온다.
 module(name: str) -> str
     모듈 하나(`l1.item_splitter` 나 끝 이름)의 책임 변경 이력과 그 이름을 언급한 유효한 결정 기록.
 

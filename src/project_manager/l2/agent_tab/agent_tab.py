@@ -195,13 +195,15 @@ class AgentTab:
             changed = True
         return changed
 
-    async def send(self, message: str, decisions: list[tuple[str, str, str]]) -> None:
+    # comments: {사안 ID: [카드 글의 한 부분에 단 코멘트]}. 결정과 함께 세션 이력에 남긴다
+    async def send(self, message: str, decisions: list[tuple[str, str, str]],
+                   comments: dict[str, list[dict]] | None = None) -> None:
         if not self.alive:
             raise RuntimeError('세션이 떠 있지 않다')
         if self.starting:
             raise RuntimeError('세션이 시작 중이다. 시작 확인 창은 터미널에서 처리한다')
         message_id = self.store.add_message(self.id, message)
-        self.journal.add_decisions(decisions + self.takeovers(decisions), message_id)
+        self.journal.add_decisions(decisions + self.takeovers(decisions), message_id, comments)
         self.sync_records()
         logger.info(f"전송: tab={self.id}, decisions={len(decisions)}, len={len(message)}")
         self._sending = True
@@ -211,7 +213,7 @@ class AgentTab:
 
     # 결정 저장 후 /clear: 고른 처리를 패널에만 저장하고 맥락을 지운다. 곧 지울 맥락이라 에이전트에게는 보내지 않는다
     # 아직 처리하지 않은 사안은 보류로 남겨 보류함에서 꺼낼 수 있게 한다. 보류로 넘긴 사안 ID 를 돌려준다
-    async def clear(self, decisions: list[tuple[str, str, str]]) -> list[str]:
+    async def clear(self, decisions: list[tuple[str, str, str]], comments: dict[str, list[dict]] | None = None) -> list[str]:
         if not self.alive:
             raise RuntimeError('세션이 떠 있지 않다')
         if self.starting:
@@ -222,7 +224,7 @@ class AgentTab:
         sent = self.sent(built)
         decided = {item_id for item_id, _, _ in decisions}
         holds = [i['id'] for t in built['turns'] for i in t['items'] if i['id'] not in sent and i['id'] not in decided]
-        self.journal.add_decisions(decisions + self.takeovers(decisions) + [(i, 'hold', '') for i in holds])
+        self.journal.add_decisions(decisions + self.takeovers(decisions) + [(i, 'hold', '') for i in holds], comments=comments)
         self.sync_records()
         logger.info(f"clear: tab={self.id}, decisions={len(decisions)}, held={holds}")
         self.pty.write('/clear')
@@ -268,7 +270,7 @@ class AgentTab:
                 closes[parent] = (parent, CLOSE, f'#{item_id} 로 이어짐')
         return list(closes.values())
 
-    # 이 탭의 세션들에서 사안마다 마지막 결정 {action, note, at}
+    # 이 탭의 세션들에서 사안마다 마지막 결정 {action, note, at}. 코멘트를 단 결정이면 comments 도 있다
     def sent(self, built: dict | None = None) -> dict[str, dict]:
         built = built or self._build()
         return self.journal.sent({t['session'] for t in built['turns']} | {built['session']})

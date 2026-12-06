@@ -6,7 +6,11 @@ from ...l0.project_journal import ProjectJournal
 from ...l0.project_key import ProjectKey
 from ...l0.record_store import RecordStore
 
-LABEL = {'answer': '답변', 'approve': '승인', 'revise': '수정', 'hold': '보류', 'reject': '기각', 'confirm': '확인', 'feedback': '피드백', 'close': '닫음', 'explain': '설명 더 자세히'}
+LABEL = {'answer': '답변', 'approve': '승인', 'revise': '수정', 'hold': '보류', 'reject': '기각', 'confirm': '확인', 'feedback': '피드백', 'close': '닫음',
+         'comment': '코멘트', 'explain': '설명 더 자세히'}
+# 결정이 아니라 에이전트에게 다시 묻는 처리. 따로 묻지 않으면 결정 목록에 넣지 않는다
+# comment: 처리 없이 카드 글에 코멘트만 단 것. explain: 예전 기록의 '설명 더 자세히'
+REQUESTS = ('comment', 'explain')
 STATUS = {'active': '유효', 'replaced': '대체됨', 'retired': '폐기됨'}
 BASIS = re.compile(r'^근거:(.*)$', re.M)
 ITEM_REF = re.compile(r'(?:([\w.-]+)/)?#?(\d+S-\d+-\d+)')
@@ -78,10 +82,9 @@ class ArchiveQuery:
                 item = items.get(item_id)
                 if not item or (action and d['action'] != action):
                     continue
-                # '설명 더 자세히'는 결정이 아니라 다시 써 달라는 요청이라, 따로 묻지 않으면 결정 목록에 넣지 않는다
-                if d['action'] == 'explain' and action != 'explain':
+                if d['action'] in REQUESTS and action != d['action']:
                     continue
-                text = f"{item['title']} {item.get('body') or ''} {d['note']}".lower()
+                text = f"{item['title']} {item.get('body') or ''} {d['note']} {self._comments(d)}".lower()
                 if key and key not in text:
                     continue
                 hits.append((d.get('at') or '', self._label(scope, item_id), item, d))
@@ -92,7 +95,8 @@ class ArchiveQuery:
         for when, label, item, d in hits[:max(1, limit)]:
             tag = f"[{item['tag']}]" if item.get('tag') else ''
             note = f": {d['note']}" if d['note'] else ''
-            lines.append(f"- {self._date(when)} #{label} [{item['kind']}]{tag} {item['title']} → {LABEL.get(d['action'], d['action'])}{note}")
+            comments = f" [코멘트: {self._comments(d)}]" if d.get('comments') else ''
+            lines.append(f"- {self._date(when)} #{label} [{item['kind']}]{tag} {item['title']} → {LABEL.get(d['action'], d['action'])}{note}{comments}")
         if len(hits) > limit:
             lines.append(f'(그 밖에 {len(hits) - limit}건. 검색어를 좁힌다)')
         return '\n'.join(lines)
@@ -147,6 +151,12 @@ class ArchiveQuery:
         d = journal.sent([ProjectJournal.session_number(item_id)]).get(item_id)
         decision = f"{LABEL.get(d['action'], d['action'])}{': ' + d['note'] if d['note'] else ''}" if d else '사용자 결정 없음'
         return f"- #{label} [{item['kind']}] {item['title']} → {decision}"
+
+    # 결정에 딸린 코멘트를 한 줄로: `"고른 말" → 코멘트; "고른 말" → 코멘트`
+    @staticmethod
+    def _comments(d: dict) -> str:
+        return '; '.join(f'"{" ".join((c.get("quote") or "").split())[:60]}" → {" ".join((c.get("text") or "").split())}'
+                         for c in d.get('comments') or [])
 
     def _journal(self, project: str) -> ProjectJournal:
         return next((j for s, j in self.journals if s == project), None) or ProjectJournal(project)
