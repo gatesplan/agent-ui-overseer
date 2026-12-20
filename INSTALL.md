@@ -51,6 +51,7 @@ overseer          # 저장소에서는 uv run overseer
 |---|---|
 | `--port N` | 포트 (기본 47310) |
 | `--projects DIR` | 새 세션 창에 보일 프로젝트 루트. 여러 번 줄 수 있다. 환경변수 `OVERSEER_PROJECTS`(`;` 구분)로도 된다. 없으면 드라이브마다 루트의 `Projects` 폴더(`C:\Projects` 등) |
+| `--work-root DIR` | 치프 세션을 띄울 폴더(프로젝트들이 모인 폴더). 환경변수 `OVERSEER_WORK_ROOT` 로도 된다. 없으면 위 프로젝트 루트의 첫 폴더 |
 | `--claude-args "..."` | 모든 탭의 claude 에 붙일 인자 |
 | `--data DIR` | 이 컴퓨터의 패널 기록 폴더. 기본은 환경변수 `OVERSEER_DATA`, 없으면 `~/.overseer` |
 

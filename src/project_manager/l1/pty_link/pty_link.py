@@ -11,6 +11,7 @@ from pathlib import Path
 from loguru import logger
 
 from ...l0.pty_wire import PtyWire
+from .pty_pipe import PtyPipe
 from .pty_terminal import PtyTerminal
 
 # 보관 프로세스를 띄운 뒤 붙을 때까지 기다리는 시간, 요청의 답을 기다리는 시간(초)
@@ -27,7 +28,7 @@ WMI_LAUNCH = (
 )
 
 
-# 보관 프로세스에 붙은 연결 하나. 서버에 하나 두고 탭들이 함께 쓴다. 보관 프로세스가 없으면 띄운다
+# 보관 프로세스에 붙은 연결 하나. 서버에 하나 두고 탭들과 헤드리스 세션들이 함께 쓴다. 보관 프로세스가 없으면 띄운다
 # 연결을 끊어도(서버가 꺼져도) 보관 프로세스의 세션은 그대로 남는다
 class PtyLink:
     # launch: 보관 프로세스를 띄우는 명령. 없으면 띄우지 않고 떠 있는 것에만 붙는다
@@ -37,7 +38,8 @@ class PtyLink:
         self.reply_timeout = reply_timeout
         # 붙은 보관 프로세스의 프로세스 번호. 붙기 전에는 None
         self.pid: int | None = None
-        self.terminals: dict[str, PtyTerminal] = {}
+        # 붙은 세션의 손잡이. 터미널(PtyTerminal)과 헤드리스(PtyPipe)를 함께 둔다
+        self.terminals: dict[str, PtyTerminal | PtyPipe] = {}
         self._sock: socket.socket | None = None
         self._lock = threading.RLock()
         self._write_lock = threading.Lock()
@@ -77,11 +79,51 @@ class PtyLink:
                 raise RuntimeError(f'이미 떠 있는 세션이다: {session_id}')
             self.terminals[session_id] = term
         try:
-            self.request(PtyWire.SPAWN, id=session_id, argv=argv, cwd=cwd, env=env, rows=rows, cols=cols, meta=term.meta)
+            reply = self.request(PtyWire.SPAWN, id=session_id, argv=argv, cwd=cwd, env=env, rows=rows, cols=cols, meta=term.meta)
         except Exception:
             self._drop(term)
             raise
+        term.pid = reply.get('pid')
         return term
+
+    # 헤드리스 세션을 입출력 통로로 띄워 이 연결에 붙인다. 출력은 log 파일, 오류 출력은 err 파일에 남는다. 띄우지 못하면 RuntimeError
+    def spawn_pipe(self, session_id: str, argv: list[str], cwd: str, env: dict[str, str], log: str | Path, err: str | Path,
+                   meta: dict | None = None) -> PtyPipe:
+        self.connect()
+        pipe = PtyPipe(self, session_id, meta)
+        with self._lock:
+            if session_id in self.terminals:
+                raise RuntimeError(f'이미 떠 있는 세션이다: {session_id}')
+            self.terminals[session_id] = pipe
+        try:
+            reply = self.request(PtyWire.SPAWN, id=session_id, argv=argv, cwd=cwd, env=env, meta=pipe.meta,
+                                 pipe={'log': str(log), 'err': str(err)})
+        except Exception:
+            self._drop(pipe)
+            raise
+        pipe.pid = reply.get('pid')
+        return pipe
+
+    # 보관 프로세스에 그 ID 로 떠 있는 헤드리스 세션에 다시 붙는다. 없으면 None. 이미 붙어 있으면 그 손잡이
+    def attach_pipe(self, session_id: str) -> PtyPipe | None:
+        self.connect()
+        pipe = PtyPipe(self, session_id)
+        with self._lock:
+            held = self.terminals.get(session_id)
+            if isinstance(held, PtyPipe):
+                return held
+            self.terminals[session_id] = pipe
+        try:
+            reply = self.request(PtyWire.ATTACH, id=session_id)
+        except RuntimeError as e:
+            self._drop(pipe)
+            if self.connected:
+                logger.info(f"다시 붙을 헤드리스 세션이 없다: id={session_id}, {e}")
+                return None
+            raise
+        pipe.meta = dict(reply.get('meta') or {})
+        pipe.pid = reply.get('pid')
+        return pipe
 
     # 보관 프로세스에 그 ID 로 떠 있는 세션에 다시 붙는다. 없으면 None. 이미 붙어 있으면 그 터미널
     def attach(self, session_id: str, listeners: list[Callable[[str], None]] | None = None) -> PtyTerminal | None:
@@ -97,6 +139,7 @@ class PtyLink:
             if reply.get('ok'):
                 term.restore(reply.get('history') or '', int(reply.get('rows') or 40), int(reply.get('cols') or 120),
                              reply.get('meta') or {})
+                term.pid = reply.get('pid')
         try:
             self.request(PtyWire.ATTACH, on_reply=opened, id=session_id)
         except RuntimeError as e:
@@ -229,7 +272,7 @@ class PtyLink:
         for slot in list(self._pending.values()):
             slot['event'].set()
 
-    def _drop(self, term: PtyTerminal) -> None:
+    def _drop(self, term: PtyTerminal | PtyPipe) -> None:
         with self._lock:
             if self.terminals.get(term.id) is term:
                 del self.terminals[term.id]

@@ -4,7 +4,9 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from .agent_tab import AgentTab as AgentTab
     from .capture_hook import CaptureHook as CaptureHook
+    from .chief_mcp import ChiefMcp as ChiefMcp
     from .director_mcp import DirectorMcp as DirectorMcp
+    from .headless_agent import HeadlessAgent as HeadlessAgent
     from .overseer_mcp import OverseerMcp as OverseerMcp
     from .pty_host import PtyHost as PtyHost
 
@@ -12,7 +14,9 @@ if TYPE_CHECKING:
 _EXPORTS = {
     "AgentTab": "agent_tab",
     "CaptureHook": "capture_hook",
+    "ChiefMcp": "chief_mcp",
     "DirectorMcp": "director_mcp",
+    "HeadlessAgent": "headless_agent",
     "OverseerMcp": "overseer_mcp",
     "PtyHost": "pty_host",
 }

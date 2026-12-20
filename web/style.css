@@ -312,6 +312,45 @@ code { font-family: var(--font-mono); font-size: .9em; padding: 0 4px; backgroun
 .ov-x-text { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: color-mix(in srgb, var(--text) 82%, var(--muted)); }
 .ov-x.open .ov-x-text { white-space: normal; }
 .ov-x-at { flex: none; font: 0.786em var(--font-mono); color: var(--muted); }
+/* 서버 작업 기록으로 그린 치프 줄. 누르면 아래에 맡은 일, 작업, 태스크, 세션 진행이 펼쳐진다 */
+.ov-chief.live { cursor: pointer; }
+.ov-chief.live:hover .ov-chief-doing, .ov-chief.live.open .ov-chief-doing { color: var(--text); }
+.ov-chief.live.open { border-bottom-color: transparent; }
+.ov-list > li.ov-chief-detail { display: block; padding: 0 4px 12px 21px; }
+.ov-chief-detail .ov-x-body { padding-left: 0; }
+.ov-chief-detail .ov-sub-head { margin-top: 10px; }
+.ov-job-id { flex: none; font: 600 0.857em var(--font-mono); color: var(--accent); }
+.ov-job-state { flex: none; font: 0.786em var(--font-display); letter-spacing: .04em; color: var(--muted); }
+.ov-root { margin-left: auto; font: 0.929em var(--font-mono); letter-spacing: 0; color: var(--muted); }
+.ov-root + .ov-hold { margin-left: 8px; }
+.ov-hold { margin-left: auto; padding: 0 6px; border: 1px solid var(--hold); color: var(--hold); font-size: 0.929em; letter-spacing: .04em; }
+.ov-log-btn {
+  margin-left: auto; padding: 1px 8px; border: 1px solid var(--line-strong); background: none; color: var(--muted);
+  font: 0.929em var(--font-display); letter-spacing: .04em;
+}
+.ov-log-btn:hover, .ov-log-btn.on { color: var(--text); border-color: var(--accent); }
+.ov-jobs, .ov-tasks, .ov-log { list-style: none; margin: 0; padding: 0; }
+.ov-jobs { border-top: 1px solid var(--line); }
+.ov-job { border-bottom: 1px solid var(--line); }
+.ov-job.open .ov-x-text { color: var(--text); white-space: normal; }
+.ov-job.s-reported .ov-job-state { color: var(--ok); }
+.ov-job-body { padding: 0 0 10px 12px; display: grid; gap: 8px; }
+.ov-msg { border-left: 2px solid var(--line-strong); padding: 2px 0 2px 10px; }
+.ov-msg.warn { border-left-color: var(--rej); }
+.ov-msg-head { display: flex; gap: 8px; font: 0.786em var(--font-display); letter-spacing: .06em; color: var(--muted); }
+.ov-msg-text { white-space: pre-wrap; line-height: 1.55; max-height: 22em; overflow: auto; }
+.ov-tasks { display: grid; gap: 10px; margin-top: 4px; }
+.ov-task { display: grid; gap: 6px; padding: 8px 10px; border: 1px solid var(--line); }
+.ov-task-line { display: flex; align-items: center; gap: 8px; }
+.ov-task-project { font-weight: 600; }
+.ov-task.s-closed { opacity: .7; }
+.ov-log { max-height: 26em; overflow: auto; border-top: 1px solid var(--line); margin: 4px 0 8px; font-size: 0.929em; }
+.ov-log-row { display: grid; grid-template-columns: 9em 1fr; gap: 10px; padding: 4px 2px; border-bottom: 1px solid var(--line); }
+.ov-log-kind { font: 0.857em var(--font-mono); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ov-log-text { white-space: pre-wrap; word-break: break-word; line-height: 1.5; }
+.ov-log-row.k-input .ov-log-kind, .ov-log-row.k-result .ov-log-kind { color: var(--accent); }
+.ov-log-row.k-tool .ov-log-text { color: var(--muted); font-family: var(--font-mono); font-size: 0.929em; }
+.ov-log-row.k-tool_error .ov-log-kind, .ov-log-row.warn .ov-log-kind { color: var(--rej); }
 .ov-x-body { display: grid; grid-template-columns: auto 1fr; gap: 4px 14px; margin: 0; padding: 2px 4px 12px 21px; line-height: 1.55; }
 .ov-x-body dt { font: 0.786em var(--font-display); letter-spacing: .06em; color: var(--muted); padding-top: 3px; }
 .ov-x-body dd { margin: 0; }
@@ -574,6 +613,8 @@ kbd.tag {
   margin-left: 10px; padding: 0 6px; font: 600 0.75em var(--font-body); font-style: normal; letter-spacing: .04em;
   color: var(--keep); border: 1px solid var(--keep); vertical-align: 2px;
 }
+/* 서버가 디렉터에게 넣은 글(치프 보고, 서버 알림)로 시작한 턴 */
+.wrap-tag.work { color: var(--accent); border-color: var(--accent); }
 .wrapup {
   padding: 0 10px; border: 1px dashed var(--line-strong); background: none; color: var(--muted);
   font-family: var(--font-display); letter-spacing: .04em;

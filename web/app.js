@@ -38,6 +38,8 @@ const TAGS = { W: '용어', D: '결정 기록' };
 const WRAPUP = '정리: 이 세션에서 내가 결정한 것 중 기록이 없으면 다음 세션이 다르게 판단할 것만 [D], [W] 사안으로 올려 줘. 근거 사안 ID를 붙여서.';
 // 정리 턴 표시. 문구가 바뀌어도 예전 정리 턴을 알아보도록 줄 머리로 찾는다
 const WRAPUP_LINE = /^정리: /m;
+// 서버가 디렉터에게 넣은 치프 보고와 서버 알림의 글머리. 그 턴은 사용자가 보낸 것이 아니라 표시를 붙인다
+const WORK_LINE = /^\[(치프 보고|서버 알림)[:\]\s]/;
 // 턴 안 정렬: 답변, 보고, 질문, 제안. 규약 밖 종류는 맨 뒤
 const KIND_ORDER = { 답변: 0, 보고: 1, 질문: 2, 제안: 3 };
 const FONT_KEYS = { cur: '커맨드 카드', prev: '지난 턴 카드', head: '턴 머리', map: '모듈 카드' };
@@ -148,7 +150,7 @@ function fromServer(t, prev, turns) {
 // 탭 알림은 바뀐 턴부터만 싣는다(turnsFrom 번째부터). 그 앞 턴은 가진 것을 그대로 쓴다
 // 놓친 알림이 있어 이어 붙일 자리가 맞지 않으면 null. 그때는 전체를 다시 받는다
 function mergeTurns(prev, t) {
-  const mark = x => ({ ...x, wrapup: WRAPUP_LINE.test(x.prompt) });
+  const mark = x => ({ ...x, wrapup: WRAPUP_LINE.test(x.prompt), work: (WORK_LINE.exec(x.prompt || '') || [])[1] || null });
   const k = t.turnsFrom || 0;
   if (!k) return t.turns.map(mark);
   if (!prev || prev.turns.length < k || prev.turns[k - 1].id !== t.turnsBefore) return null;
@@ -741,7 +743,7 @@ function column(s, t, isCur, prefix = 'c') {
   const todo = t.items.filter(i => statusOf(s, i) === 'todo').length;
   return `<section class="col ${isCur ? 'col-cur' : 'col-prev'}" data-col="${t.id}">
     <header class="col-head">
-      <div class="col-title"><b>TURN ${turnLabel(t)}${t.wrapup ? '<i class="wrap-tag">정리</i>' : ''}${t.after ? `<i class="wrap-tag" title="이 턴 앞에서 에이전트 맥락이 바뀌었다">${esc(t.after)}</i>` : ''}${t.parts > 1 ? `<i class="wrap-tag" title="작업 중에 넣은 입력까지 이어서 처리해 응답이 ${t.parts}번 나온 턴">응답 ${t.parts}</i>` : ''}</b><span>사안 ${t.items.length}${todo ? ` · 미처리 ${todo}` : ''}</span></div>
+      <div class="col-title"><b>TURN ${turnLabel(t)}${t.wrapup ? '<i class="wrap-tag">정리</i>' : ''}${t.work ? `<i class="wrap-tag work" title="사용자가 아니라 서버가 넣은 글로 시작한 턴">${esc(t.work)}</i>` : ''}${t.after ? `<i class="wrap-tag" title="이 턴 앞에서 에이전트 맥락이 바뀌었다">${esc(t.after)}</i>` : ''}${t.parts > 1 ? `<i class="wrap-tag" title="작업 중에 넣은 입력까지 이어서 처리해 응답이 ${t.parts}번 나온 턴">응답 ${t.parts}</i>` : ''}</b><span>사안 ${t.items.length}${todo ? ` · 미처리 ${todo}` : ''}</span></div>
       ${promptBlock(t.id, t.prompt)}
     </header>
     <div class="col-items">${summaryCard(s, t, isCur, prefix)}${sorted(t.items).map(i => card(s, i, isCur, prefix)).join('')}</div>
@@ -763,7 +765,7 @@ function commandColumn(s, last) {
   const held = allItems(s).filter(veiled);
   const todo = live.filter(i => statusOf(s, i) === 'todo').length;
   const head = last
-    ? `<div class="col-title"><b>TURN ${turnLabel(last)}${last.wrapup ? '<i class="wrap-tag">정리</i>' : ''}${shownAfter(last) ? `<i class="wrap-tag" title="이 턴 앞에서 에이전트 맥락이 바뀌었다">${esc(last.after)}</i>` : ''}${last.parts > 1 ? `<i class="wrap-tag" title="작업 중에 넣은 입력까지 이어서 처리해 응답이 ${last.parts}번 나온 턴">응답 ${last.parts}</i>` : ''}</b><span>사안 ${last.items.length}${todo ? ` · 미처리 ${todo}` : ''}</span></div>
+    ? `<div class="col-title"><b>TURN ${turnLabel(last)}${last.wrapup ? '<i class="wrap-tag">정리</i>' : ''}${last.work ? `<i class="wrap-tag work" title="사용자가 아니라 서버가 넣은 글로 시작한 턴">${esc(last.work)}</i>` : ''}${shownAfter(last) ? `<i class="wrap-tag" title="이 턴 앞에서 에이전트 맥락이 바뀌었다">${esc(last.after)}</i>` : ''}${last.parts > 1 ? `<i class="wrap-tag" title="작업 중에 넣은 입력까지 이어서 처리해 응답이 ${last.parts}번 나온 턴">응답 ${last.parts}</i>` : ''}</b><span>사안 ${last.items.length}${todo ? ` · 미처리 ${todo}` : ''}</span></div>
       ${promptBlock(last.id, last.prompt)}`
     : `<div class="col-title"><b>TURN ${nextTurnLabel(s)}</b><span>${todo ? `앞 맥락 미처리 ${todo}` : ''}</span></div>`;
   const empty = !last && !live.length
@@ -2252,6 +2254,7 @@ function listen() {
     if (msg.type === 'models') { models = msg.models || {}; if (cur()) renderKeepFocus(); return; }
     // 디렉터 기록이 바뀌었다(디렉터 세션이 도구로 쓴 것 포함). 오버시어 페이지가 다시 받는다
     if (msg.type === 'director') { ovLoad(); return; }
+    if (msg.type === 'work') { if (ui.page === 'overseer') ovWorkLoad(); return; }
     // tab: 전체 상태(예전 서버), tab-delta: 바뀐 턴만 실은 상태
     if (msg.type !== 'tab' && msg.type !== 'tab-delta') return;
     const was = sessions.find(s => s.id === msg.tab.id)?.starting;

@@ -416,3 +416,43 @@ def test_director_rest_is_checked_and_announced(tmp_path, monkeypatch):
         asyncio.run(server._rest_director())
     assert asked == ['d', 'd', 'd'] and announced == ['d', 'd']
     assert director.record is server.director
+
+
+# 작업 경로: 치프별 상태와 작업, 세션 진행, 전체 재시작을 기다리는 동안의 멈춤. 치프는 정한 작업 폴더에서 돈다
+def test_work_routes(tmp_path):
+    root = tmp_path / 'D-Projects'
+    root.mkdir()
+    server = OverseerServer(tmp_path / 'data', work_root=str(root))
+    sent = []
+
+    async def broadcast(message):
+        sent.append(message)
+    server._broadcast = broadcast
+    assert server.dispatcher.root == root
+    server.director.add_chief('design', '화면 설계', 'default', '')
+    server.work.assign('design', '목업을 그린다')
+
+    async def call(method, path, body=None):
+        request = make_mocked_request(method, path, app=server.app)
+        match = await server.app.router.resolve(request)
+        request._match_info = match
+
+        async def read_json():
+            return body
+        request.json = read_json
+        response = await match.handler(request)
+        return response.status, json.loads(response.text)
+
+    async def scenario():
+        status, body = await call('GET', '/api/work')
+        assert status == 200 and body['hold'] is False and body['busy'] is False and body['root'] == str(root)
+        [chief] = body['chiefs']
+        assert chief['name'] == 'design' and chief['job'] == 'J-1' and chief['doing'] == '목업을 그린다' and chief['status'] == 'waiting'
+        assert body['jobs'][0]['id'] == 'J-1'
+        assert (await call('GET', '/api/work/log?key=chief:design')) == (200, {'key': 'chief:design', 'entries': []})
+        assert (await call('GET', '/api/work/log?key=tab:x'))[0] == 400
+        assert (await call('POST', '/api/work/hold', {'hold': True})) == (200, {'hold': True, 'busy': False})
+        assert server.dispatcher.hold and sent[-1] == {'type': 'work'}
+        assert (await call('POST', '/api/work/relaunch', {}))[1] == {'ok': True}
+
+    asyncio.run(scenario())

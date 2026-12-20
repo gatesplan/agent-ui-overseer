@@ -21,25 +21,31 @@ from ...l0.project_finder import ProjectFinder
 from ...l0.project_key import ProjectKey
 from ...l0.project_spec import ProjectSpec
 from ...l0.record_store import RecordStore
+from ...l0.tab_activity import TabActivity
+from ...l0.work_ledger import WorkLedger
 from ...l1.map_watcher import MapWatcher
 from ...l1.pty_link import PtyLink
 from ...l2.agent_tab import AgentTab
 from ...l3.director_tab import DirectorTab
 from ...l3.tab_manager import TabManager
+from ...l3.work_dispatcher import WorkDispatcher
 
 # 화면, 규약, MCP 스크립트가 있는 곳. 저장소에서 돌 때와 설치한 패키지로 돌 때가 다르다
 LAYOUT = InstallLayout()
 POLL_INTERVAL = 0.4
 # 모듈 지도의 소스 변경을 살피는 간격
 MAP_INTERVAL = 1.0
+# 치프·태스크 세션을 살피고 글을 넣는 간격
+WORK_INTERVAL = 1.0
 
 
 # 패널 서버. 화면 파일(web/), API, 상태 알림과 터미널 WebSocket 을 한 포트에서 맡는다
 class OverseerServer:
     # project_roots: 새 세션 창에 보일 프로젝트 루트들. 없으면 드라이브마다 루트의 Projects 폴더
     # director_session: 켜질 때 디렉터 세션을 띄운다. 디렉터 세션은 늘 떠 있어야 한다
+    # work_root: 치프 세션을 띄울 폴더(프로젝트들이 모인 폴더). 없으면 첫 프로젝트 루트
     def __init__(self, data_dir: Path, claude_args: str = '', project_roots: list[str] | None = None,
-                 director_session: bool = False):
+                 director_session: bool = False, work_root: str | None = None):
         self.store = PanelStore(data_dir / 'overseer.db')
         self.records = RecordStore()
         # 오버시어 페이지의 디렉터 기록(목표, 기억, 경험, 설정, 치프). 디렉터 세션이 MCP 도구로 쓰면 서명이 바뀌어 화면에 알린다
@@ -53,9 +59,21 @@ class OverseerServer:
         self.captures = data_dir / 'captures'
         # 보관 프로세스 연결. 탭의 claude 터미널은 그 프로세스가 열어 두어 이 서버를 다시 띄워도 끊기지 않는다. 없으면 띄운다
         self.link = PtyLink(data_dir, PtyLink.host_command(LAYOUT.pty_host_script, data_dir))
+        # 디렉터가 치프에게 맡긴 작업과 그 사이의 글. 디렉터·치프의 MCP 프로세스도 이 폴더를 함께 고친다
+        self.work = WorkLedger(data_dir / 'work')
+        # 패널 탭이 일하는 중인지. 이 서버가 탭 상태를 적고 디렉터·치프의 도구가 읽는다
+        self.activity = TabActivity(data_dir / 'work', self.work.locked)
         self.tabs = TabManager(self.store, self.captures, claude_args, self.records, self.mcp,
                                makers={ProjectKey.of(str(self.director.folder)): self._director_tab}, link=self.link)
         self.finder = ProjectFinder(roots=project_roots)
+        # 치프와 태스크의 헤드리스 세션. 치프는 프로젝트들이 모인 폴더에서 돈다
+        self.dispatcher = WorkDispatcher(
+            self.work, self.director, self.link, data_dir, Path(work_root) if work_root else self.finder.default_root(),
+            env=lambda: AgentTab.child_env(dict(os.environ)),
+            chief_mcp={'command': sys.executable, 'args': [str(LAYOUT.chief_mcp_script)]}, overseer_mcp=self.mcp,
+            chief_protocol=LAYOUT.chief_protocol, task_protocol=LAYOUT.task_protocol, records=self.records,
+            options=self._launch_options)
+        self._work_sig = self.work.signature()
         # 모듈 패널의 지도. 화면이 연 프로젝트만 지켜본다
         self.maps = MapWatcher(ModuleMap())
         # 스펙 패널이 한 번이라도 받은 프로젝트의 spec.json 서명: {프로젝트 키: {cwd, sig}}. 바뀌면 알린다
@@ -85,6 +103,10 @@ class OverseerServer:
             web.get('/api/launch', self._launch),
             web.get('/api/director', self._director),
             web.put('/api/director/settings', self._director_settings),
+            web.get('/api/work', self._work),
+            web.get('/api/work/log', self._work_log),
+            web.post('/api/work/hold', self._work_hold),
+            web.post('/api/work/relaunch', self._work_relaunch),
             web.post('/api/tabs/{id}/permission', self._permission),
             web.post('/api/tabs/{id}/close-held', self._close_held),
             web.get('/api/tabs', self._list),
@@ -122,6 +144,8 @@ class OverseerServer:
                             help='새 세션 창에 보일 프로젝트 루트. 여러 번 줄 수 있다. 환경변수 OVERSEER_PROJECTS(; 로 구분)로도 된다. '
                                  '없으면 드라이브마다 루트의 Projects 폴더')
         parser.add_argument('--no-director', action='store_true', help='디렉터 세션을 띄우지 않는다')
+        parser.add_argument('--work-root', default=os.environ.get('OVERSEER_WORK_ROOT') or None, metavar='DIR',
+                            help='치프 세션을 띄울 폴더(프로젝트들이 모인 폴더). 환경변수 OVERSEER_WORK_ROOT 로도 된다. 없으면 첫 프로젝트 루트')
         args = parser.parse_args()
         env_roots = [p for p in os.environ.get('OVERSEER_PROJECTS', '').split(os.pathsep) if p.strip()]
         roots = args.projects or env_roots or None
@@ -129,7 +153,8 @@ class OverseerServer:
         # 자식 claude 의 훅이 권한 결정을 물을 곳(이 서버)과 기록 폴더. child_env 가 환경을 그대로 넘긴다
         os.environ['OVERSEER_PORT'] = str(args.port)
         os.environ['OVERSEER_DATA'] = str(args.data.resolve())
-        server = OverseerServer(args.data, args.claude_args, roots, director_session=not args.no_director)
+        server = OverseerServer(args.data, args.claude_args, roots, director_session=not args.no_director,
+                                work_root=args.work_root)
         print(f'Overseer: http://{args.host}:{args.port}/', flush=True)
         web.run_app(server.app, host=args.host, port=args.port, print=None)
 
@@ -141,15 +166,18 @@ class OverseerServer:
                 await asyncio.to_thread(self._run_director)
             except Exception:
                 logger.exception("디렉터 세션을 띄우지 못했다")
+        await asyncio.to_thread(self.dispatcher.restore)
         self._answers = {tab.id: tab.answers for tab in self.tabs.tabs.values()}
         app['poller'] = asyncio.create_task(self._poll_loop())
         app['mapper'] = asyncio.create_task(self._map_loop())
+        app['worker'] = asyncio.create_task(self._work_loop())
         self._check_usage()
         self._check_models()
 
     async def _cleanup(self, app: web.Application) -> None:
         app['poller'].cancel()
         app['mapper'].cancel()
+        app['worker'].cancel()
         for task in (self._usage_task, self._models_task):
             if task:
                 task.cancel()
@@ -244,6 +272,39 @@ class OverseerServer:
             except Exception:
                 logger.exception("모듈 지도 갱신 실패")
 
+    # 치프·태스크 세션을 살피고(턴의 결과, 끝남, 넣을 글, 쉬는 치프), 디렉터에게 온 보고를 디렉터가 쉴 때 넣는다
+    # 탭 상태를 적어 디렉터·치프가 사용자 탭이 일하는 중인지 보게 한다. 작업 기록이 바뀌면 화면에 알린다
+    async def _work_loop(self) -> None:
+        while True:
+            await asyncio.sleep(WORK_INTERVAL)
+            try:
+                await asyncio.to_thread(self.activity.write, self._tab_rows())
+                changed = await asyncio.to_thread(self.dispatcher.tick)
+                if not self.dispatcher.hold:
+                    for tab in [t for t in self.tabs.tabs.values() if isinstance(t, DirectorTab)]:
+                        try:
+                            if await tab.take_mail():
+                                await self._announce(tab)
+                        except RuntimeError as e:
+                            logger.info(f"디렉터에게 보고를 넣지 못했다: tab={tab.id}, {e}")
+                sig = self.work.signature()
+                if changed or sig != self._work_sig:
+                    self._work_sig = sig
+                    await self._broadcast({'type': 'work'})
+            except Exception:
+                logger.exception("작업 살피기 실패")
+
+    # 디렉터 탭은 빼고 프로젝트 탭만 적는다
+    def _tab_rows(self) -> list[dict]:
+        rows = []
+        for tab in self.tabs.tabs.values():
+            if isinstance(tab, DirectorTab):
+                continue
+            state = tab.state(draft=False)
+            rows.append({'id': tab.id, 'project': state['project'], 'cwd': tab.cwd, 'status': state['status'],
+                         'pid': getattr(tab.pty, 'pid', None) if tab.alive else None})
+        return rows
+
     # 띄울 설정(탭에서 고른 모델, 디렉터 설정의 모델과 에포트)과 다르게 떠 있는 탭을 쉴 때 이어서 다시 띄운다
     async def _relaunch_stale(self) -> None:
         for tab in [t for t in self.tabs.tabs.values() if t.stale()]:
@@ -265,11 +326,14 @@ class OverseerServer:
     # 디렉터 폴더의 탭을 만든다. 디렉터 설정으로 띄우고 디렉터 도구를 붙인다. 정리 지시는 디렉터 기록을 보고 넣는다
     def _director_tab(self, tab_id: str, args: str) -> DirectorTab:
         return DirectorTab(tab_id, str(self.director.folder), args, self.store, self.captures, self._director_launch,
-                           self.records, self.mcp, self.director_mcp, self.link, self.director)
+                           self.records, self.mcp, self.director_mcp, self.link, self.director, self.work)
 
     # 디렉터 세션에 넣을 설정. 고른 모델이 받지 않는 에포트는 뺀다. 모델 목록을 아직 받지 못했으면 고른 그대로
     def _director_launch(self) -> dict:
-        settings = self.director.settings()
+        return self._launch_options(self.director.settings())
+
+    # 띄울 설정 {model, effort} 에서 고른 모델이 받지 않는 에포트를 뺀다. 디렉터와 치프가 함께 쓴다
+    def _launch_options(self, settings: dict) -> dict:
         listed = (self.models.get('claude') or {}).get('models') or []
         entry = next((m for m in listed if m['value'] == settings['model']), None)
         levels = entry.get('efforts') if entry else None
@@ -412,6 +476,32 @@ class OverseerServer:
         except ValueError as e:
             return web.json_response({'error': str(e)}, status=400)
         return web.json_response(settings)
+
+    # 오버시어 페이지가 그릴 작업: 치프마다 상태와 지금 하는 작업, 작업과 태스크 목록
+    async def _work(self, request: web.Request) -> web.Response:
+        snap = await asyncio.to_thread(self.dispatcher.snapshot)
+        return web.json_response(snap, dumps=lambda o: json.dumps(o, ensure_ascii=False))
+
+    # 치프나 태스크 세션 하나의 진행 줄. key: chief:<이름> | task:<T-n>
+    async def _work_log(self, request: web.Request) -> web.Response:
+        key = request.query.get('key', '')
+        if not (key.startswith('chief:') or key.startswith('task:')):
+            return web.json_response({'error': 'key 는 chief:<이름> 이나 task:<T-n> 이다'}, status=400)
+        rows = await asyncio.to_thread(self.dispatcher.entries, key)
+        return web.json_response({'key': key, 'entries': rows}, dumps=lambda o: json.dumps(o, ensure_ascii=False))
+
+    # 전체 재시작을 기다리는 동안 새 세션과 글 넣기를 멈춘다: {hold: bool}. 재시작 스크립트는 busy 가 false 가 될 때까지 기다린다
+    async def _work_hold(self, request: web.Request) -> web.Response:
+        body = await request.json()
+        self.dispatcher.hold = bool(body.get('hold'))
+        logger.info(f"작업 멈춤: {self.dispatcher.hold}")
+        await self._broadcast({'type': 'work'})
+        return web.json_response({'hold': self.dispatcher.hold, 'busy': self.dispatcher.busy})
+
+    # 패널 도구나 규약을 고쳤을 때 치프·태스크 세션을 쉴 때 이어서 다시 띄운다
+    async def _work_relaunch(self, request: web.Request) -> web.Response:
+        self.dispatcher.request_relaunch()
+        return web.json_response({'ok': True})
 
     # 새 세션 창의 폴더 목록: 드라이브마다 루트 Projects 폴더 안의 프로젝트. 실행 환경 칸의 conda 단추 목록도 함께 준다
     async def _projects(self, request: web.Request) -> web.Response:

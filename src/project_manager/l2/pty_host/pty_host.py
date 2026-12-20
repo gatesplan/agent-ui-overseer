@@ -6,6 +6,7 @@ from pathlib import Path
 
 from loguru import logger
 
+from ...l0.pipe_process import PipeProcess
 from ...l0.pty_wire import PtyWire
 from ...l1.pty_session import PtySession
 from ._hosted_session import HostedSession
@@ -18,8 +19,9 @@ WRITE_BUFFER_LIMIT = 32 * 1024 * 1024
 PROBE_TIMEOUT = 2.0
 
 
-# 보관 프로세스. 패널 서버와 따로 떠서 탭들의 CLI 터미널을 열어 둔다. 서버를 다시 띄워도 세션은 끊기지 않고 새 서버가 다시 붙는다
-# 서버가 붙어 있지 않아도 출력을 계속 읽는다. 읽지 않으면 출력 통로가 차서 CLI 가 멈춘다
+# 보관 프로세스. 패널 서버와 따로 떠서 탭들의 CLI 터미널과 치프·태스크의 헤드리스 CLI 를 열어 둔다
+# 서버를 다시 띄워도 세션은 끊기지 않고 새 서버가 다시 붙는다
+# 서버가 붙어 있지 않아도 터미널 출력을 계속 읽는다. 읽지 않으면 출력 통로가 차서 CLI 가 멈춘다. 헤드리스 CLI 의 출력은 파일로 바로 간다
 # 훅 기록, DB, 프로젝트 기록은 읽지도 쓰지도 않는다. 서버 쪽 라이브러리를 불러오지 않아야 서버 라이브러리를 올릴 때 파일이 잠기지 않는다
 class PtyHost:
     # port: 0 이면 빈 포트를 고른다. 고른 포트와 토큰은 기록 폴더의 연결 정보 파일에 적는다
@@ -58,7 +60,8 @@ class PtyHost:
         if self._server:
             self._server.close()
         for session in list(self.sessions.values()):
-            session.pty.terminate()
+            # 헤드리스는 입력을 닫고 기다리지 않는다. 이 프로세스가 곧 끝나 기다려 줄 스레드가 없다
+            session.pty.kill() if session.pipe else session.pty.terminate()
         info = PtyWire.read_info(self.data_dir)
         if self.info and info and info.get('token') == self.token:
             PtyWire.info_path(self.data_dir).unlink(missing_ok=True)
@@ -110,19 +113,23 @@ class PtyHost:
         session = self.sessions.get(str(message.get('id')))
         try:
             if op == PtyWire.SPAWN:
-                await self._spawn(writer, message)
-                self._reply(writer, message)
+                started = await self._spawn(writer, message)
+                self._reply(writer, message, pid=started.pid)
             elif op == PtyWire.ATTACH:
                 if not session or not session.pty.alive:
                     raise LookupError(f'떠 있는 세션이 없다: {message.get("id")}')
                 # 최근 출력을 돌려주는 답과 이 연결을 붙이는 것 사이에 다른 일이 끼지 않는다. 출력이 빠지거나 겹치지 않게
-                self._reply(writer, message, history=session.history(), rows=session.pty.rows, cols=session.pty.cols,
-                            meta=session.meta)
+                info = session.info()
+                self._reply(writer, message, history=session.history(), rows=info['rows'], cols=info['cols'],
+                            meta=session.meta, pid=info['pid'], pipe=info['pipe'])
                 session.writers.add(writer)
             elif session is None:
                 raise LookupError(f'없는 세션이다: {message.get("id")}')
             elif op == PtyWire.INPUT:
                 session.pty.write(str(message.get('data') or ''))
+                self._reply(writer, message)
+            elif session.pipe and op in (PtyWire.SUBMIT, PtyWire.RESIZE):
+                raise ValueError(f'헤드리스 세션은 받지 않는 요청이다: {op}')
             elif op == PtyWire.SUBMIT:
                 text = str(message.get('text') or '')
                 if message.get('paste'):
@@ -146,18 +153,23 @@ class PtyHost:
                 logger.warning(f"요청 실패: op={op}, id={message.get('id')}, {e!r}")
             self._reply(writer, message, error=str(e) or repr(e))
 
-    # 세션을 띄우고 이 연결에 붙인다. 같은 ID 의 세션이 떠 있으면 거절한다
-    async def _spawn(self, writer: asyncio.StreamWriter, message: dict) -> None:
+    # 세션을 띄우고 이 연결에 붙인다. 같은 ID 의 세션이 떠 있으면 거절한다. pipe 가 있으면 터미널 대신 입출력 통로로 띄운다
+    async def _spawn(self, writer: asyncio.StreamWriter, message: dict) -> HostedSession:
         session_id = str(message['id'])
         old = self.sessions.get(session_id)
         if old and old.pty.alive:
             raise RuntimeError(f'이미 떠 있는 세션이다: {session_id}')
-        pty = PtySession(list(message['argv']), str(message['cwd']), dict(message['env']),
-                         int(message.get('rows') or 40), int(message.get('cols') or 120))
+        pipe = message.get('pipe')
+        if pipe:
+            pty = PipeProcess(list(message['argv']), str(message['cwd']), dict(message['env']), pipe['log'], pipe['err'])
+        else:
+            pty = PtySession(list(message['argv']), str(message['cwd']), dict(message['env']),
+                             int(message.get('rows') or 40), int(message.get('cols') or 120))
         session = HostedSession(session_id, pty, message.get('meta'))
         session.writers.add(writer)
         loop = self._loop
-        pty.listeners = [lambda data: loop.call_soon_threadsafe(self._output, session, data)]
+        if not pipe:
+            pty.listeners = [lambda data: loop.call_soon_threadsafe(self._output, session, data)]
         pty.on_exit = lambda: loop.call_soon_threadsafe(self._exited, session)
         self.sessions[session_id] = session
         try:
@@ -166,7 +178,8 @@ class PtyHost:
             if self.sessions.get(session_id) is session:
                 del self.sessions[session_id]
             raise
-        logger.info(f"세션 띄움: id={session_id}, cwd={pty.cwd}")
+        logger.info(f"세션 띄움: id={session_id}, cwd={pty.cwd}{', 헤드리스' if pipe else ''}")
+        return session
 
     def _output(self, session: HostedSession, data: str) -> None:
         session.add_output(data)

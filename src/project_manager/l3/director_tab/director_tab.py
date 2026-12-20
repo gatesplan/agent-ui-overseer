@@ -9,6 +9,7 @@ from loguru import logger
 from ...l0.director_record import DirectorRecord
 from ...l0.panel_store import PanelStore
 from ...l0.record_store import RecordStore
+from ...l0.work_ledger import WorkLedger
 from ...l1.pty_link import PtyLink
 from ...l2.agent_tab import AgentTab
 
@@ -32,20 +33,26 @@ OLD_CARDS_HEAD = '[지난 맥락의 카드] 맥락을 비우기 전에 올린 �
 # 디렉터 세션 탭. 디렉터 설정의 모델과 에포트로, 권한 확인 없이 띄우고 디렉터 도구를 붙인다
 # 설정이 바뀌면 떠 있는 세션이 쉴 때 서버가 새 설정으로 이어서 다시 띄운다(AgentTab.stale)
 # 쉴 때 경험을 정리하게 하고 맥락을 비운다(rest). 맥락을 비워도 앞 카드에 답할 수 있게 원문을 붙여 보낸다(send)
+# 치프의 보고는 디렉터가 쉬고 사용자도 손대지 않을 때 새 입력으로 넣는다(take_mail)
 class DirectorTab(AgentTab):
     # 작업도 사용자 입력도 없이 이만큼(초) 지나면 쉬는 것으로 본다
     REST_SECONDS = 300
+    # 치프 보고를 넣기 전에 이만큼(초) 조용해야 한다. 사용자가 막 보낸 답장이나 쓰는 중인 처리와 겹치지 않게
+    MAIL_QUIET = 3.0
 
     # settings: 지금 띄울 설정 {model, effort}. model 'default' 와 effort '' 는 고르지 않은 것이라 넘기지 않는다
     # director_mcp: 디렉터 도구 MCP 서버 실행 명령 {command, args}
     # record: 디렉터 기록. 정리할 경험을 찾고 어디까지 정리 지시를 넣었는지 적는다. 없으면 정리 지시를 넣지 않는다
     def __init__(self, tab_id: str, cwd: str, claude_args: str, store: PanelStore, captures_dir: Path,
                  settings: Callable[[], dict], records: RecordStore | None = None, mcp: dict | None = None,
-                 director_mcp: dict | None = None, link: PtyLink | None = None, record: DirectorRecord | None = None):
+                 director_mcp: dict | None = None, link: PtyLink | None = None, record: DirectorRecord | None = None,
+                 work: WorkLedger | None = None):
         super().__init__(tab_id, cwd, claude_args, store, captures_dir, records, mcp, link)
         self.settings = settings
         self.director_mcp = director_mcp
         self.record = record
+        # 치프에게 맡긴 작업 기록. 보고를 기다리는 동안은 쉬지 않고, 온 보고를 새 입력으로 넣는다
+        self.work = work
         # 정리 지시를 넣을 때의 응답 수. 그보다 응답이 늘어 쉬면 정리 턴이 끝난 것이라 맥락을 비운다. 넣은 정리 턴이 없으면 None
         self._reviewing: int | None = None
 
@@ -75,18 +82,20 @@ class DirectorTab(AgentTab):
     # 쉬는 시간: 작업도 사용자 입력도 없이 REST_SECONDS 가 지나면 정리하고 맥락을 비운다. 한 일 'review' | 'clear', 없으면 None
     # 지난 정리 뒤로 남긴 경험이 있으면 정리 지시를 먼저 넣고, 그 턴이 끝나 쉬면 바로 비운다. 없으면 바로 비운다
     # 넣은 경험 번호까지 정리한 것으로 적는다. 정리하다 새 경험을 남기면 다음 쉬는 시간에 다시 넣는다
-    # 치프에게 맡긴 일의 보고를 기다리는 동안은 쉬는 것이 아니다. 치프에게 일을 넘기는 길이 생기면 그 조건을 더한다
+    # 치프에게 맡긴 일의 보고를 기다리거나 아직 넣지 않은 보고가 있는 동안은 쉬는 것이 아니다
     async def rest(self) -> str | None:
         quiet = self.quiet()
         if not self.record or quiet is None:
             return None
+        waiting = bool(self.work) and await asyncio.to_thread(self.work.director_waiting)
         # 정리 턴이 끝났으면 비운다. 응답이 오지 않은 채 쉬는 시간이 다시 지나도 더 기다리지 않고 비운다
+        # 정리하는 동안 맡긴 일이 생겼으면 비우지 않고 정리만 끝낸다. 그래야 온 보고를 넣는다
         if self._reviewing is not None:
             if self.answers <= self._reviewing and quiet < self.REST_SECONDS:
                 return None
             self._reviewing = None
-            return await self._clear_context()
-        if quiet < self.REST_SECONDS:
+            return None if waiting else await self._clear_context()
+        if waiting or quiet < self.REST_SECONDS:
             return None
         fresh = self.record.unreviewed()
         if not fresh:
@@ -98,6 +107,22 @@ class DirectorTab(AgentTab):
         self.record.mark_reviewed(ids[-1])
         logger.info(f"쉬는 시간 정리 지시: tab={self.id}, experiences={ids}")
         return 'review'
+
+    # 치프의 보고와 서버 알림을 새 입력으로 넣는다. 넣었으면 넣은 글 수
+    # 디렉터가 쉬고(턴 사이, 확인 창 없음) MAIL_QUIET 동안 조용할 때만 넣는다
+    async def take_mail(self) -> int:
+        if not self.work:
+            return 0
+        quiet = self.quiet()
+        if quiet is None or quiet < self.MAIL_QUIET:
+            return 0
+        mails = await asyncio.to_thread(self.work.pending, WorkLedger.DIRECTOR)
+        if not mails:
+            return 0
+        await self.send(WorkLedger.letters(mails), [])
+        await asyncio.to_thread(self.work.mark_delivered, [m['id'] for m in mails])
+        logger.info(f"디렉터에게 치프 보고를 넣었다: tab={self.id}, mails={[m['id'] for m in mails]}")
+        return len(mails)
 
     # 맥락을 비운다. 사용자가 누르는 /clear 와 달리 처리하지 않은 카드를 보류로 넘기지 않는다. 지금 맥락에 턴이 없으면 비우지 않는다
     async def _clear_context(self) -> str | None:

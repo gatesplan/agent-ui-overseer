@@ -1,7 +1,7 @@
 # Overseer 서버를 다시 띄운다. 패널 탭 안의 에이전트도 쓸 수 있다
 #   pwsh scripts/restart_server.ps1           서버만 다시 띄운다. 탭의 claude 는 보관 프로세스에서 하던 일을 이어 가고 새 서버가 다시 붙는다. 기다리지 않는다
 #   pwsh scripts/restart_server.ps1 -Tabs     서버만 다시 띄운 뒤 탭마다 쉴 때 하나씩 이어서 다시 띄운다. 패널 도구(MCP)나 세션 시작 때 넣는 규약을 고쳤을 때
-#   pwsh scripts/restart_server.ps1 -Full     보관 프로세스까지 다시 띄운다. 모든 탭이 쉴 때까지 기다렸다가 멈추고, 떠 있던 탭을 이어서 띄운다
+#   pwsh scripts/restart_server.ps1 -Full     보관 프로세스까지 다시 띄운다. 모든 탭과 치프·태스크 세션이 쉴 때까지 기다렸다가 멈추고, 떠 있던 탭을 이어서 띄운다
 #                                             보관 프로세스 쪽 코드(l2/pty_host, l1/pty_session, l0/pty_wire), pywinpty, 파이썬 판을 바꿨을 때
 #   pwsh scripts/restart_server.ps1 -DryRun   멈추지 않고 탭, 서버와 보관 프로세스, 시작 방식만 점검해 기록한다
 #   pwsh scripts/restart_server.ps1 -WhileStopped scripts/migrate_item_ids.py   서버가 멈춘 동안 그 파이썬 스크립트를 돌린다(DB 이전 등). 상대 경로는 저장소 기준
@@ -10,7 +10,9 @@
 #
 # 패널 탭 안에서 부른 프로세스는 서버를 멈출 때 같이 죽는다. 그래서 WMI 로 서버와 무관한 프로세스를 띄워 거기서 한다(-Detached)
 # 서버만: 멈춘다(보관 프로세스와 그 아래 claude 는 건드리지 않는다) → 다시 띄운다 → 다시 붙지 못한 탭만 이어서 띄운다
-# 전체: 모든 탭이 working/attention 이 아닌 상태가 -Quiet 초(기본 5) 이어질 때까지 기다린다(최대 30분) → 서버와 보관 프로세스를 멈춘다 → 다시 띄운다 → 떠 있던 탭을 이어서 띄운다
+# 전체: 치프·태스크에 새 세션과 글 넣기를 멈추게 하고(/api/work/hold), 모든 탭이 working/attention 이 아니고 치프·태스크 세션도 턴을 돌지 않는 상태가
+#       -Quiet 초(기본 5) 이어질 때까지 기다린다(최대 30분) → 서버와 보관 프로세스를 멈춘다 → 다시 띄운다 → 떠 있던 탭을 이어서 띄운다
+#       치프·태스크 세션은 다시 띄운 서버가 넣을 글이 생길 때 같은 대화로 이어서 띄운다
 # 지금 서버가 보관 프로세스를 쓰지 않는 판(/api/health 에 host 가 없다)이면 -Full 로 한다. 그 서버는 claude 터미널을 직접 쥐고 있어 멈추면 같이 꺼진다
 # 작업 스케줄러에 Overseer 작업이 있으면 그것으로 멈추고 띄운다. 없으면 프로세스를 끝내고 `uv run overseer` 를 창 없이 띄운다
 # WMI 로 띄운 프로세스에서는 CIM 호출이 실패하므로 그쪽에서는 CIM 을 쓰지 않는다(netstat, Get-Process, schtasks)
@@ -60,6 +62,16 @@ function Tabs {
     return $list
 }
 
+# 치프·태스크 세션 가운데 턴을 도는 것이 있으면 true. 그 경로가 없는 예전 서버면 false
+function WorkBusy {
+    try { return [bool]((Invoke-WebRequest "http://127.0.0.1:$Port/api/work" -UseBasicParsing -TimeoutSec 10).Content | ConvertFrom-Json).busy } catch { return $false }
+}
+
+# 치프·태스크에 새 세션과 글 넣기를 멈추거나 푼다. 그 경로가 없는 예전 서버면 넘어간다
+function WorkHold($on) {
+    try { Invoke-WebRequest -Method Post "http://127.0.0.1:$Port/api/work/hold" -ContentType 'application/json' -Body (@{ hold = $on } | ConvertTo-Json) -UseBasicParsing -TimeoutSec 10 | Out-Null; return $true } catch { return $false }
+}
+
 function Up { try { Invoke-WebRequest $api -UseBasicParsing -TimeoutSec 3 | Out-Null; return $true } catch { return $false } }
 
 function ServerPid {
@@ -96,13 +108,19 @@ try {
     $deadline = (Get-Date).AddMinutes(30)
     # 모든 탭이 Quiet 초 동안 이어서 쉬어야 멈춘다. 한 탭이 끝나자마자 다른 탭이 다음 입력을 받는 틈에 멈추지 않게
     $idleSince = $null
+    if ($all -and -not $DryRun -and (WorkHold $true)) { Log '치프·태스크에 새 세션과 글 넣기를 멈춤' }
     while ($all -and -not $DryRun) {
         Start-Sleep 1
         $busy = @(Tabs | Where-Object { $_.status -in 'working', 'attention' })
-        if ($busy.Count) { $idleSince = $null }
+        $work = WorkBusy
+        if ($busy.Count -or $work) { $idleSince = $null }
         elseif (-not $idleSince) { $idleSince = Get-Date }
         if ($idleSince -and ((Get-Date) - $idleSince).TotalSeconds -ge $Quiet) { break }
-        if ((Get-Date) -gt $deadline) { Log "작업 중인 탭이 있어 그만둠: $(($busy | ForEach-Object { $_.id }) -join ',')"; exit 1 }
+        if ((Get-Date) -gt $deadline) {
+            Log "작업 중인 탭이나 치프·태스크가 있어 그만둠: $(($busy | ForEach-Object { $_.id }) -join ',')$(if ($work) { ' 치프·태스크' })"
+            WorkHold $false | Out-Null
+            exit 1
+        }
     }
     if ($all -and -not $DryRun) {
         Log "모든 탭이 $Quiet 초 동안 쉼"
@@ -173,6 +191,8 @@ try {
             try { Invoke-WebRequest -Method Post "$api/$id/relaunch" -UseBasicParsing -TimeoutSec 10 | Out-Null; Log "쉴 때 다시 띄우기 요청: $id" }
             catch { Log "다시 띄우기 요청 실패: $id $_" }
         }
+        try { Invoke-WebRequest -Method Post "http://127.0.0.1:$Port/api/work/relaunch" -UseBasicParsing -TimeoutSec 10 | Out-Null; Log '치프·태스크 세션도 쉴 때 다시 띄우기 요청' }
+        catch { Log "치프·태스크 다시 띄우기 요청 실패: $_" }
     }
     Log '완료'
 } catch {

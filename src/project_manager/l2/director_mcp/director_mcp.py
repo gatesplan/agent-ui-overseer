@@ -2,7 +2,9 @@ from mcp.server.mcpserver import MCPServer
 from mcp.types import ToolAnnotations
 
 from ...l0.director_record import DirectorRecord
+from ...l0.work_ledger import WorkLedger
 from ...l1.reaction_stats import ReactionStats
+from ...l1.work_view import WorkView
 
 INSTRUCTIONS = (
     '디렉터가 자기 기록을 다루는 도구다. 기록 파일을 직접 열지 않고 이 도구로만 읽고 쓴다. '
@@ -15,7 +17,12 @@ INSTRUCTIONS = (
     '사용자의 말투 하나에 반응하지 말고 reactions 로 이 사용자의 평소 반응과 견줘 판단한다. '
     '새 부서가 필요하면 chief_create 로 치프를 조직한다. 치프 설정은 모델과 에포트 옵션뿐이다. '
     '만들 때 그 부서가 맡는 일을 한 줄로 함께 적는다. 맡은 일은 치프 세션에 넣는 역할 지시가 아니라, 일을 어느 치프에게 맡길지 고를 때 읽는 그 부서의 책임이다. '
-    '치프 목록은 세션이 시작할 때 들어간다. 맡은 일이 넓어지거나 바뀌면 chief_edit 로 고친다.'
+    '치프 목록은 세션이 시작할 때 들어간다. 맡은 일이 넓어지거나 바뀌면 chief_edit 로 고친다. '
+    '치프에게는 chief_assign 으로 작업을 보내고 job_follow 로 이어서 보낸다. 보낸 뒤 기다리지 않고 턴을 끝낸다. '
+    '치프의 보고는 [치프 보고: 이름 · 작업 번호 · 상태] 로 시작하는 새 입력으로 온다. 사용자가 보낸 글이 아니니 사용자에게 알릴 것은 카드로 올린다. '
+    '치프가 물으면(물을 것 있음) 기억과 경험으로 이 사용자라면 어떻게 할지 판단해 직접 답한다. '
+    '디렉터도 알 수 없는 것만 사용자에게 카드로 묻고, 사용자의 답을 job_follow 로 넘긴다. '
+    '프로젝트마다 사용자 탭이나 태스크가 일하는 중인지는 project_activity 로 본다.'
 )
 READ_ONLY = ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=False)
 WRITE = ToolAnnotations(read_only_hint=False, destructive_hint=False, idempotent_hint=False, open_world_hint=False)
@@ -28,9 +35,12 @@ EFFORT_HELP = 'effort: low, medium, high, xhigh, max 중 하나. 빈 글이면 C
 # 디렉터 세션에게 자기 기록(경험, 기억, 치프 조직)과 사용자 반응 통계를 MCP 도구로 내놓는 서버
 # 디렉터 세션에만 붙는다. 다른 패널 세션의 overseer MCP 와 따로 띄운다
 class DirectorMcp:
-    def __init__(self, record: DirectorRecord, stats: ReactionStats):
+    # work: 작업 기록. 치프에게 일을 맡기고 보고를 받는다. view: 작업과 프로젝트 상태를 글로 보이는 것
+    def __init__(self, record: DirectorRecord, stats: ReactionStats, work: WorkLedger | None = None, view: WorkView | None = None):
         self.record = record
         self.stats = stats
+        self.work = work
+        self.view = view or (WorkView(work) if work else None)
         self.server = MCPServer(name='overseer-director', instructions=INSTRUCTIONS)
         add = self.server.add_tool
         add(self.experience_add, name='experience_add', annotations=WRITE,
@@ -49,10 +59,20 @@ class DirectorMcp:
             description='사용자 반응의 수와 비율. 경험에 남긴 반응과 패널 카드 처리(승인, 수정, 기각 등). 이 사용자의 평소 반응을 아는 기준으로 쓴다.')
         add(self.chief_create, name='chief_create', annotations=WRITE,
             description='새 부서(치프)를 조직한다. name 은 폴더 이름이 된다(\\ / : * ? " < > | 는 쓸 수 없다). '
-                        'duty: 그 부서가 맡는 일 한 줄. 어떻게 하는지가 아니라 무엇을 맡는지 쓴다. model 은 /model 값(opus, sonnet 등). ' + EFFORT_HELP)
+                        'duty: 그 부서가 맡는 일 한 줄. 어떻게 하는지가 아니라 무엇을 맡는지 쓴다. model 은 /model 값이고 치프는 opus 로 돈다. ' + EFFORT_HELP)
         add(self.chief_edit, name='chief_edit', annotations=WRITE,
             description='치프가 맡은 일 한 줄(duty)을 바꾼다. 맡은 일이 넓어지거나 바뀌었을 때 쓴다. 모델, 에포트는 바꾸지 않는다.')
         add(self.chiefs, name='chiefs', annotations=READ_ONLY, description='조직된 치프 목록. 한 줄에 이름 (모델, 에포트): 맡은 일.')
+        if self.work:
+            add(self.chief_assign, name='chief_assign', annotations=WRITE,
+                description='치프에게 작업을 보낸다. 작업 번호(J-n)를 돌려주고 바로 끝난다. 보고는 새 입력으로 온다. '
+                            'instruction: 맡길 일. 치프 세션은 이 글만 보고 사용자와 나눈 대화는 보지 못한다.')
+            add(self.job_follow, name='job_follow', annotations=WRITE,
+                description='보낸 작업에 이어서 보낸다. 보고한 작업이면 다시 연다.')
+            add(self.jobs, name='jobs', annotations=READ_ONLY, description='맡긴 작업 목록. 최근 것부터 한 줄씩. status: open(진행 중), reported(보고함)로 거른다.')
+            add(self.job_view, name='job_view', annotations=READ_ONLY, description='작업 하나(예: J-3)의 지시, 이어서 한 지시, 보고, 태스크를 본다.')
+            add(self.project_activity, name='project_activity', annotations=READ_ONLY,
+                description='프로젝트마다 사용자 탭이 일하는 중인지(턴을 도는 중이거나 셸 명령이 도는 중)와 떠 있는 태스크.')
 
     # 경험 --------------------------------------------------------------------
 
@@ -130,6 +150,33 @@ class DirectorMcp:
 
     def chiefs(self) -> str:
         return '\n'.join(DirectorRecord.chief_line(c) for c in self.record.chiefs()) or '조직된 치프가 아직 없다'
+
+    # 작업 --------------------------------------------------------------------
+
+    def chief_assign(self, chief: str, instruction: str) -> str:
+        if chief not in {c['name'] for c in self.record.chiefs()}:
+            return f'실패: 없는 치프다: {chief}. chiefs 로 이름을 보거나 chief_create 로 조직한다'
+        try:
+            j = self.work.assign(chief, instruction)
+        except ValueError as e:
+            return f'실패: {e}'
+        return f'맡겼다: {WorkView.job_line(j)}. 보고는 새 입력으로 온다'
+
+    def job_follow(self, job: str, text: str) -> str:
+        try:
+            j = self.work.follow_up(job, text)
+        except ValueError as e:
+            return f'실패: {e}'
+        return f'보냈다: {WorkView.job_line(j)}' if j else f'실패: 없는 작업이다: {job}'
+
+    def jobs(self, status: str = '') -> str:
+        return self.view.jobs_text(status=status or None)
+
+    def job_view(self, job: str) -> str:
+        return self.view.job_text(job)
+
+    def project_activity(self) -> str:
+        return self.view.projects_text()
 
     def run(self) -> None:
         self.server.run()

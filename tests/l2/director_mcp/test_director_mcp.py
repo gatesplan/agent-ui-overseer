@@ -64,3 +64,21 @@ def test_reactions_and_chiefs(tmp_path):
     assert mcp.chief_edit('없는 치프', '맡은 일').startswith('실패:')
     assert mcp.chief_edit('화면', '두 줄\n맡은 일').startswith('실패:')
     assert '화면 (sonnet, medium): 패널 화면의 배치와 스타일' in mcp.chiefs()
+
+
+# 작업 기록을 받으면 치프에게 일을 맡기는 도구가 더해진다. 없는 치프에게는 맡기지 않는다
+def test_work_tools(tmp_path):
+    from project_manager.l0.work_ledger import WorkLedger
+    record = DirectorRecord(tmp_path / 'director')
+    record.add_chief('design', '화면 설계', 'default', '')
+    work = WorkLedger(tmp_path / 'work')
+    mcp = DirectorMcp(record, ReactionStats(record, lambda: []), work)
+    names = {t.name for t in asyncio.run(mcp.server.list_tools())}
+    assert {'chief_assign', 'job_follow', 'jobs', 'job_view', 'project_activity'} <= names
+    assert mcp.chief_assign('nobody', '일').startswith('실패: 없는 치프다')
+    assert mcp.chief_assign('design', '목업을 그린다').startswith('맡겼다: J-1 [진행 중] design')
+    assert work.pending('chief:design')[0]['text'] == '목업을 그린다'
+    assert mcp.job_follow('J-1', '파란색').startswith('보냈다')
+    assert mcp.job_follow('J-9', '파란색').startswith('실패:')
+    assert 'J-1' in mcp.jobs() and mcp.jobs(status='reported') == '작업이 없다'
+    assert '## 이어서 한 지시' in mcp.job_view('J-1')

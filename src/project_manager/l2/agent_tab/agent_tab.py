@@ -3,7 +3,6 @@ import json
 import os
 import re
 import shlex
-import subprocess
 import time
 from pathlib import Path
 
@@ -136,21 +135,9 @@ class AgentTab:
         session_id = self._build()['session_id']
         if resume and session_id and self._has_conversation(session_id):
             claude += ['--resume', session_id]
-        launch = self.launch.command()
-        if not launch:
-            return ['cmd.exe', '/c', *claude]
-        return ['cmd.exe', '/c', str(self._launch_script(launch, claude))]
-
-    # 실행 환경 한 줄을 먼저 실행하고 claude 를 띄우는 배치 파일. 한 줄은 고치지 않고 그대로 넣는다(따옴표, %PATH% 등)
-    # 그 줄이 실패하면 claude 를 띄우지 않고 터미널에 알린다. cmd 가 읽는 OEM 코드 페이지로 쓴다
-    def _launch_script(self, launch: str, claude: list[str]) -> Path:
-        path = self.data_dir / 'launch' / f'{self.id}.cmd'
-        path.parent.mkdir(parents=True, exist_ok=True)
-        lines = ['@echo off', f'call {launch}',
-                 'if errorlevel 1 (echo [overseer] launch env failed & exit /b 1)',
-                 subprocess.list2cmdline(claude)]
-        path.write_text('\n'.join(lines) + '\n', encoding='oem' if os.name == 'nt' else 'utf-8', newline='\r\n')
-        return path
+        # 실행 환경 한 줄이 있으면 그 줄을 먼저 실행하고 claude 를 띄우는 배치 파일로 띄운다. 그 줄이 실패하면 터미널에 알린다
+        script = self.launch.write_script(self.data_dir / 'launch' / f'{self.id}.cmd', claude)
+        return ['cmd.exe', '/c', str(script)] if script else ['cmd.exe', '/c', *claude]
 
     # 실행 환경 한 줄을 바꾼다. 떠 있는 세션에는 다시 띄울 때 적용된다
     # 배치 파일에 쓸 수 없는 글자(OEM 코드 페이지 밖)가 있으면 ValueError

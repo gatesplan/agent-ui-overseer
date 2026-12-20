@@ -23,6 +23,8 @@ class PtyTerminal:
         # 출력을 받는 쪽. 연결의 읽기 스레드에서 불린다. asyncio 쪽은 call_soon_threadsafe 로 넘겨 받는다
         self.listeners: list[Callable[[str], None]] = listeners if listeners is not None else []
         self.on_exit: Callable[[], None] | None = None
+        # 보관 프로세스가 띄운 터미널 프로세스 번호. 탭이 일하는 중인지(돌고 있는 셸 명령) 볼 때 쓴다
+        self.pid: int | None = None
         self._history: list[str] = []
         self._size = 0
         self._lock = threading.Lock()

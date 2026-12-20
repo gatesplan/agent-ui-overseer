@@ -24,6 +24,15 @@ class InstallLayout:
     def protocol(self) -> Path:
         return self.root / ('item-protocol.md' if self.installed else 'docs/item-protocol.md')
 
+    # 치프 세션과 태스크 세션에 넣는 규약. 사안 카드 대신 맡긴 쪽에 보고한다
+    @property
+    def chief_protocol(self) -> Path:
+        return self.root / ('chief-protocol.md' if self.installed else 'docs/chief-protocol.md')
+
+    @property
+    def task_protocol(self) -> Path:
+        return self.root / ('task-protocol.md' if self.installed else 'docs/task-protocol.md')
+
     # Claude Code 훅으로 등록하는 실행 스크립트
     @property
     def hook_script(self) -> Path:
@@ -38,6 +47,11 @@ class InstallLayout:
     @property
     def director_mcp_script(self) -> Path:
         return self.root / 'scripts' / 'director_mcp.py'
+
+    # 치프 세션에만 붙이는 치프 도구 MCP 서버
+    @property
+    def chief_mcp_script(self) -> Path:
+        return self.root / 'scripts' / 'chief_mcp.py'
 
     # 탭들의 claude 터미널을 서버와 따로 열어 두는 보관 프로세스. 서버가 켜질 때 없으면 띄운다
     @property

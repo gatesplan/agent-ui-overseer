@@ -1,4 +1,6 @@
 import json
+import os
+import subprocess
 from pathlib import Path
 
 # 프로젝트 안 패널 폴더. git 에서 스스로 빠진다(폴더 안 .gitignore 의 `*`)
@@ -32,3 +34,17 @@ class LaunchEnv:
         if not ignore.exists():
             ignore.write_text(GITIGNORE, encoding='utf-8')
         self.path.write_text(json.dumps({'command': command}, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+
+    # 적어 둔 한 줄을 먼저 실행하고 claude 를 띄우는 배치 파일을 script 에 쓴다. 한 줄은 고치지 않고 그대로 넣는다(따옴표, %PATH% 등)
+    # 그 줄이 실패하면 claude 를 띄우지 않고 알린다. cmd 가 읽는 OEM 코드 페이지로 쓴다. 적어 둔 한 줄이 없으면 쓰지 않고 None
+    def write_script(self, script: str | Path, claude: list[str]) -> Path | None:
+        launch = self.command()
+        if not launch:
+            return None
+        path = Path(script)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        lines = ['@echo off', f'call {launch}',
+                 'if errorlevel 1 (echo [overseer] launch env failed & exit /b 1)',
+                 subprocess.list2cmdline(claude)]
+        path.write_text('\n'.join(lines) + '\n', encoding='oem' if os.name == 'nt' else 'utf-8', newline='\r\n')
+        return path

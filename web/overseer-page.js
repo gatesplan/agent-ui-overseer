@@ -5,6 +5,8 @@
 // 팩토리 카드 아래에는 태스크 세션 타입 칸이 깔린다
 // app.js 보다 먼저 읽힌다. app.js 의 전역(esc)은 함수 안에서만 쓴다
 // 예시(mock-overseer.js)를 바탕으로 그린다. 패널 서버가 디렉터 기록을 내주면 디렉터 카드의 목표, 모델·에포트, 기억, 경험, 치프는 그것으로 바꾼다
+// 치프 목록은 서버의 작업 기록(/api/work)으로 그린다: 치프마다 상태, 지금 하는 작업, 진행 중인 작업과 태스크 수
+// 치프 줄을 누르면 그 아래에 맡은 일, 작업, 태스크, 세션 진행이 펼쳐진다
 // 스케쥴러와 팩토리는 아직 서버에 이어지지 않아 예시 그대로다
 
 const OV = {
@@ -24,6 +26,14 @@ const OV = {
   menu: null,
   // 서버가 내준 디렉터 기록 {goals, settings, memory, experience, chiefs}. 받지 못했으면(목업, 서버를 다시 띄우기 전) null 이고 예시를 그린다
   live: null,
+  // 서버가 내준 작업 {hold, busy, chiefs, jobs, tasks}. 받지 못했으면 null 이고 치프는 디렉터 기록의 이름과 설정만 그린다
+  work: null,
+  // 펼친 치프 이름. 한 번에 하나
+  chief: null,
+  // 펼친 작업 번호들
+  jobs: new Set(),
+  // 진행을 보는 세션 { key: 'chief:이름' | 'task:T-n', entries }. 한 번에 하나
+  log: null,
 };
 
 // 에포트 단계, 낮은 것부터. 모델 목록에 단계가 없으면(에포트 단계를 싣기 전의 서버) 이 다섯을 다 보인다
@@ -48,7 +58,7 @@ const OV_SAMPLE = '<span class="ov-sample" title="아직 서버에 이어지지 
 // 태스크 세션 타입 그리드의 한 칸 높이와 칸 사이. style.css 의 .ov-types 와 같다. 하나를 고치면 다른 쪽도 고친다
 const OV_ROW = 40, OV_GAP = 8;
 
-// 디렉터 기록을 서버에서 받는다. 페이지를 열 때와 서버가 바뀌었다고 알릴 때. 서버가 이 경로를 모르면 예시를 그대로 둔다
+// 디렉터 기록과 작업을 서버에서 받는다. 페이지를 열 때와 서버가 바뀌었다고 알릴 때. 서버가 이 경로를 모르면 예시를 그대로 둔다
 async function ovLoad() {
   if (!LIVE) return;
   try {
@@ -57,7 +67,30 @@ async function ovLoad() {
   } catch {
     OV.live = null;
   }
+  await ovWorkLoad();
+}
+
+// 작업만 다시 받는다. 서버가 작업이 바뀌었다고 알릴 때. 진행을 보던 세션이 있으면 그것도 다시 받는다
+async function ovWorkLoad() {
+  if (!LIVE) return;
+  try {
+    const res = await fetch('/api/work');
+    OV.work = res.ok ? await res.json() : null;
+  } catch {
+    OV.work = null;
+  }
+  if (OV.log) await ovLogLoad(OV.log.key);
   if (!document.getElementById('ov-page').hidden) renderOverseer();
+}
+
+async function ovLogLoad(key) {
+  try {
+    const res = await fetch(`/api/work/log?key=${encodeURIComponent(key)}`);
+    const data = res.ok ? await res.json() : null;
+    if (OV.log && OV.log.key === key) OV.log.entries = data ? data.entries : [];
+  } catch {
+    if (OV.log && OV.log.key === key) OV.log.entries = [];
+  }
 }
 
 // 예시 카드에 서버가 내준 디렉터 기록을 덮는다. 받은 기록이 없으면 예시 그대로
@@ -66,7 +99,7 @@ function ovUnits(data) {
   if (!d) return data.units;
   return data.units.map(u => u.key !== 'director' ? u : {
     ...u, live: true, goals: d.goals, model: d.settings.model, effort: d.settings.effort,
-    memory: d.memory, experience: d.experience, chiefs: d.chiefs,
+    memory: d.memory, experience: d.experience, chiefs: OV.work ? OV.work.chiefs : d.chiefs,
   });
 }
 
@@ -172,15 +205,108 @@ function ovMemory(u) {
   ${exp.length ? `<ol class="ov-exp">${exp.map((x, i) => ovExp(u.key, x, i)).join('')}</ol>` : '<div class="ov-none">아직 남긴 경험이 없다</div>'}`;
 }
 
-// 작업: 하위 치프 전체 목록. 예시는 한 줄에 상태, 이름, 지금 하는 일, 태스크 세션 수. 서버의 기록은 이름과 설정(모델, 에포트)뿐이다
+// 작업: 하위 치프 전체 목록. 한 줄에 상태, 이름, 지금 하는 작업(없으면 맡은 일), 진행 중인 작업과 태스크 수
+// 예시는 서버 없이 그리는 모양 그대로. 서버의 작업 기록이 없으면 이름과 설정(모델, 에포트)만 그린다
+// 치프 상태: working 턴을 도는 중, waiting 맡은 일이 있지만 보고나 차례를 기다림, idle 맡은 일 없이 떠 있음, off 내려 있음
+const OV_CHIEF_STATE = { working: '일하는 중', waiting: '기다리는 중', idle: '쉬는 중', off: '내려 있음' };
 function ovChiefs(u) {
   const list = models[u.agent]?.models || [];
   const opt = c => { const m = list.find(x => x.value === c.model); return `${m ? modelLabel(list, m) : c.model}${c.effort ? ` · ${c.effort}` : ''}`; };
-  const row = c => c.doing === undefined
-    ? `<li class="ov-chief"><span class="ov-chief-name">${esc(c.name)}</span><span class="spacer"></span><span class="ov-chief-tasks">${esc(opt(c))}</span></li>`
-    : `<li class="ov-chief" title="${esc(c.project)}"><span class="dot ${esc(c.status)}"></span><span class="ov-chief-name">${esc(c.name)}</span><span class="ov-chief-doing">${esc(c.doing)}</span><span class="ov-chief-tasks">태스크 ${c.tasks}</span></li>`;
-  return `<div class="ov-sub-head">치프<b>${u.chiefs.length}</b></div>
+  const live = u.live && OV.work;
+  const row = c => {
+    if (live) {
+      const open = OV.chief === c.name;
+      const dot = c.status === 'off' ? 'exited' : c.status;
+      return `<li class="ov-chief live ${open ? 'open' : ''}" data-ov-chief="${esc(c.name)}" role="button" tabindex="0" aria-expanded="${open}" title="${esc(OV_CHIEF_STATE[c.status] || c.status)} · ${esc(opt(c))}">
+        <span class="dot ${esc(dot)}"></span><span class="ov-chief-name">${esc(c.name)}</span>
+        <span class="ov-chief-doing">${c.job ? `<b class="ov-job-id">${esc(c.job)}</b> ${esc(c.doing)}` : esc(c.duty || '맡은 일이 적히지 않았다')}</span>
+        <span class="ov-chief-tasks">작업 ${c.jobs} · 태스크 ${c.tasks}</span></li>${open ? ovChiefDetail(c, opt(c)) : ''}`;
+    }
+    return c.doing === undefined
+      ? `<li class="ov-chief"><span class="ov-chief-name">${esc(c.name)}</span><span class="spacer"></span><span class="ov-chief-tasks">${esc(opt(c))}</span></li>`
+      : `<li class="ov-chief" title="${esc(c.project)}"><span class="dot ${esc(c.status)}"></span><span class="ov-chief-name">${esc(c.name)}</span><span class="ov-chief-doing">${esc(c.doing)}</span><span class="ov-chief-tasks">태스크 ${c.tasks}</span></li>`;
+  };
+  const hold = live && OV.work.hold ? '<span class="ov-hold" title="전체 재시작을 기다리느라 새 세션과 글 넣기를 멈췄다">멈춤</span>' : '';
+  const root = live && OV.work.root ? `<span class="ov-root" title="치프 세션이 뜨는 폴더">${esc(OV.work.root)}</span>` : '';
+  return `<div class="ov-sub-head">치프<b>${u.chiefs.length}</b>${root}${hold}</div>
   ${u.chiefs.length ? `<ol class="ov-list">${u.chiefs.map(row).join('')}</ol>` : '<div class="ov-none">아직 조직한 치프가 없다</div>'}`;
+}
+
+// 작업 기록의 시각(UTC ISO)을 이 컴퓨터 시각으로. date 면 월-일 시:분, 아니면 시:분
+function ovTime(at, date) {
+  const d = new Date(at);
+  if (isNaN(d)) return String(at || '');
+  const p = n => String(n).padStart(2, '0');
+  return `${date ? `${p(d.getMonth() + 1)}-${p(d.getDate())} ` : ''}${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+const OV_JOB_STATE = { open: '진행 중', reported: '보고함' };
+const OV_TASK_STATE = { open: '진행 중', reported: '보고함', closed: '닫힘' };
+const OV_REPORT = { done: '끝남', blocked: '막힘', question: '물을 것 있음' };
+
+// 치프 하나를 펼친 것: 맡은 일과 설정, 그 치프의 작업(최근 것부터), 세션 진행
+function ovChiefDetail(c, opt) {
+  const jobs = OV.work.jobs.filter(j => j.chief === c.name);
+  const key = `chief:${c.name}`;
+  return `<li class="ov-chief-detail">
+    <dl class="ov-x-body"><dt>맡은 일</dt><dd>${esc(c.duty || '맡은 일이 적히지 않았다')}</dd><dt>설정</dt><dd>${esc(opt)}</dd><dt>상태</dt><dd>${esc(OV_CHIEF_STATE[c.status] || c.status)}</dd></dl>
+    <div class="ov-sub-head">작업<b>${jobs.length}</b><button type="button" class="ov-log-btn ${OV.log?.key === key ? 'on' : ''}" data-ov-log="${esc(key)}">치프 세션 진행</button></div>
+    ${OV.log?.key === key ? ovLog(OV.log) : ''}
+    ${jobs.length ? `<ol class="ov-jobs">${jobs.slice(0, 30).map(ovJob).join('')}</ol>` : '<div class="ov-none">맡은 작업이 없다</div>'}
+  </li>`;
+}
+
+// 작업 한 줄: 번호, 상태, 지시. 펼치면 이어서 한 지시, 보고, 태스크
+function ovJob(j) {
+  const open = OV.jobs.has(j.id);
+  const tasks = OV.work.tasks.filter(t => t.job === j.id);
+  const last = j.reports[j.reports.length - 1];
+  return `<li class="ov-job s-${esc(j.status)} ${open ? 'open' : ''}">
+    <button class="ov-x-line" type="button" data-ov-job="${esc(j.id)}" aria-expanded="${open}">
+      <b class="ov-job-id">${esc(j.id)}</b><span class="ov-job-state">${esc(last && j.status === 'reported' ? OV_REPORT[last.status] || last.status : OV_JOB_STATE[j.status] || j.status)}</span>
+      <span class="ov-x-text">${esc(j.instruction)}</span><span class="ov-x-at">${esc(ovTime(j.at, true))}</span>
+    </button>
+    ${open ? `<div class="ov-job-body">
+      <div class="ov-msg"><div class="ov-msg-head">디렉터 지시</div><div class="ov-msg-text">${esc(j.instruction)}</div></div>
+      ${ovThread(j.followups, j.reports, f => ['디렉터 이어서', ''], r => [`치프 보고 · ${OV_REPORT[r.status] || r.status}`, r.status === 'done' ? '' : 'warn'])}
+      ${tasks.length ? `<ol class="ov-tasks">${tasks.map(ovTask).join('')}</ol>` : ''}
+    </div>` : ''}
+  </li>`;
+}
+
+// 이어서 한 지시와 보고를 시각 순으로 잇는다
+function ovThread(follows, reports, followHead, reportHead) {
+  const rows = [...follows.map(f => ({ ...f, head: followHead(f) })), ...reports.map(r => ({ ...r, head: reportHead(r) }))]
+    .sort((a, b) => String(a.at).localeCompare(String(b.at)));
+  return rows.map(r => `<div class="ov-msg ${esc(r.head[1])}"><div class="ov-msg-head">${esc(r.head[0])}<span>${esc(ovTime(r.at))}</span></div><div class="ov-msg-text">${esc(r.text)}</div></div>`).join('');
+}
+
+// 태스크 한 줄: 상태 점, 번호, 프로젝트, 상태. 진행 단추로 그 세션의 진행을 펼친다
+function ovTask(t) {
+  const key = `task:${t.id}`;
+  const dot = { working: 'working', waiting: 'waiting', idle: 'idle', off: 'exited' }[t.state] || 'idle';
+  const project = String(t.project).split(/[\\/]/).filter(Boolean).pop();
+  return `<li class="ov-task s-${esc(t.status)}">
+    <div class="ov-task-line"><span class="dot ${dot}"></span><b class="ov-job-id">${esc(t.id)}</b><span class="ov-task-project" title="${esc(t.project)}">${esc(project)}</span>
+      <span class="ov-job-state">${esc(OV_TASK_STATE[t.status] || t.status)}</span><span class="spacer"></span>
+      <button type="button" class="ov-log-btn ${OV.log?.key === key ? 'on' : ''}" data-ov-log="${esc(key)}">진행</button></div>
+    <div class="ov-msg"><div class="ov-msg-head">치프 지시</div><div class="ov-msg-text">${esc(t.instruction)}</div></div>
+    ${ovThread(t.followups, t.reports, f => ['치프 이어서', ''], r => [r.error ? '태스크 실패' : '태스크 보고', r.error ? 'warn' : ''])}
+    ${OV.log?.key === key ? ovLog(OV.log) : ''}
+  </li>`;
+}
+
+// 세션 진행: 넣은 글, 답 글, 도구 호출, 턴 끝. 받는 중이면 비어 있다
+const OV_LOG_KIND = { start: '시작', input: '받은 글', text: '답', tool: '도구', tool_error: '도구 오류', result: '턴 끝' };
+function ovLog(log) {
+  if (!log.entries) return '<div class="ov-none">진행을 받는 중</div>';
+  if (!log.entries.length) return '<div class="ov-none">아직 진행이 없다</div>';
+  const line = e => {
+    const extra = e.kind === 'tool' ? ` ${e.name}` : e.kind === 'start' ? ` ${e.text}` : e.kind === 'result' && e.ms ? ` · ${Math.round(e.ms / 1000)}초` : '';
+    const text = e.kind === 'start' ? '' : e.text;
+    return `<li class="ov-log-row k-${esc(e.kind)} ${e.error ? 'warn' : ''}"><span class="ov-log-kind">${esc(OV_LOG_KIND[e.kind] || e.kind)}${esc(extra)}</span><span class="ov-log-text">${esc(text)}</span></li>`;
+  };
+  return `<ol class="ov-log">${log.entries.slice(-80).map(line).join('')}</ol>`;
 }
 
 const OV_SCHED_KIND = { repeat: '반복 작업', alert: '서버 알림' };
@@ -292,6 +418,24 @@ function ovClick(e) {
     OV.open.has(id) ? OV.open.delete(id) : OV.open.add(id);
     return true;
   }
+  const lg = e.target.closest('[data-ov-log]');
+  if (lg) {
+    const key = lg.dataset.ovLog;
+    if (OV.log?.key === key) { OV.log = null; return true; }
+    OV.log = { key, entries: null };
+    ovLogLoad(key).then(() => renderOverseer());
+    return true;
+  }
+  const jb = e.target.closest('[data-ov-job]');
+  if (jb) {
+    const id = jb.dataset.ovJob;
+    OV.jobs.has(id) ? OV.jobs.delete(id) : OV.jobs.add(id);
+    return true;
+  }
+  // 펼친 치프 안을 누른 것은 치프를 접지 않는다
+  if (e.target.closest('.ov-chief-detail')) return false;
+  const ch = e.target.closest('[data-ov-chief]');
+  if (ch) { OV.chief = OV.chief === ch.dataset.ovChief ? null : ch.dataset.ovChief; return true; }
   const t = e.target.closest('[data-ov-type]');
   if (t) { OV.type = OV.type === t.dataset.ovType ? null : t.dataset.ovType; return true; }
   const b = e.target.closest('[data-ov-tool]');

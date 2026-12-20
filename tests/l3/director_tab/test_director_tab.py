@@ -215,3 +215,42 @@ def test_send_without_old_cards_is_unchanged(tmp_path):
     tab = started(make(tmp_path, {'model': 'default', 'effort': ''}, rows), now)
     asyncio.run(tab.send('#1S-1-1 [보고] 가 → 확인', [('1S-1-1', 'confirm', '')]))
     assert tab.pty.typed[0] == '#1S-1-1 [보고] 가 → 확인'
+
+
+# 치프에게 맡긴 작업의 보고를 기다리거나 넣지 않은 보고가 있는 동안은 쉬지 않는다
+def test_rest_waits_for_chief_reports(tmp_path):
+    from project_manager.l0.work_ledger import WorkLedger
+    record = DirectorRecord(tmp_path / 'director')
+    work = WorkLedger(tmp_path / 'work')
+    now = [0.0]
+    tab = started(make(tmp_path, {'model': 'default', 'effort': ''}, [START, FIRST], record), now)
+    tab.work = work
+    work.assign('design', '목업')
+    now[0] = REST_SECONDS * 3
+    assert asyncio.run(tab.rest()) is None
+    work.report('J-1', 'design', 'done', '그렸다')
+    assert asyncio.run(tab.rest()) is None
+    work.mark_delivered([m['id'] for m in work.pending('director')])
+    assert asyncio.run(tab.rest()) == 'clear'
+
+
+# 치프 보고는 디렉터가 쉬고 잠시 조용할 때 글머리를 붙여 새 입력으로 넣는다
+def test_take_mail_feeds_reports_when_quiet(tmp_path):
+    from project_manager.l0.work_ledger import WorkLedger
+    work = WorkLedger(tmp_path / 'work')
+    now = [0.0]
+    tab = started(make(tmp_path, {'model': 'default', 'effort': ''}, [START, FIRST]), now)
+    tab.work = work
+    assert asyncio.run(tab.take_mail()) == 0
+    work.assign('design', '목업')
+    work.report('J-1', 'design', 'question', '색은?')
+    now[0] = DirectorTab.MAIL_QUIET - 1
+    assert asyncio.run(tab.take_mail()) == 0
+    now[0] = DirectorTab.MAIL_QUIET
+    assert asyncio.run(tab.take_mail()) == 1
+    assert tab.pty.typed[0] == '[치프 보고: design · J-1 · 물을 것 있음]\n색은?'
+    assert work.pending('director') == []
+    # 보낸 뒤 응답을 기다리는 동안은 넣지 않는다
+    work.notice('director', '또')
+    now[0] += 10
+    assert asyncio.run(tab.take_mail()) == 0

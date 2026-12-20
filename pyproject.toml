@@ -30,9 +30,12 @@ packages = ["src/project_manager"]
 [tool.hatch.build.targets.wheel.force-include]
 "web" = "project_manager/_assets/web"
 "docs/item-protocol.md" = "project_manager/_assets/item-protocol.md"
+"docs/chief-protocol.md" = "project_manager/_assets/chief-protocol.md"
+"docs/task-protocol.md" = "project_manager/_assets/task-protocol.md"
 "scripts/capture_hook.py" = "project_manager/_assets/scripts/capture_hook.py"
 "scripts/overseer_mcp.py" = "project_manager/_assets/scripts/overseer_mcp.py"
 "scripts/director_mcp.py" = "project_manager/_assets/scripts/director_mcp.py"
+"scripts/chief_mcp.py" = "project_manager/_assets/scripts/chief_mcp.py"
 "scripts/nn_record.py" = "project_manager/_assets/scripts/nn_record.py"
 "scripts/pty_host.py" = "project_manager/_assets/scripts/pty_host.py"
 
