@@ -77,6 +77,46 @@ class FakePty:
         self.meta.update(values)
 
 
+def append(captures, *rows):
+    with (captures / 't.jsonl').open('a', encoding='utf-8') as f:
+        f.write(''.join(json.dumps(r, ensure_ascii=False) + '\n' for r in rows))
+
+
+# 쉰 시간: 쉬고 있을 때 마지막 활동 뒤로 흐른 초. 쉬지 않으면(꺼짐, 작업 중, 사용자 확인 대기) None
+# 활동은 새 훅 기록(입력, 응답 끝 등), 보내기, 터미널 입력(touch), 초안 저장. 입력을 기다린다는 알림은 활동이 아니다
+def test_quiet_counts_from_the_last_activity(tmp_path):
+    captures, project, store = setup(tmp_path, [{'kind': '보고', 'title': '가', 'body': ''}])
+    tab = AgentTab('t', project, '', store, captures)
+    now = [100.0]
+    tab.clock = lambda: now[0]
+    tab.touch()
+    assert tab.quiet() is None
+    tab.pty = FakePty()
+    now[0] = 160
+    assert tab.quiet() == 60
+    tab.touch()
+    assert tab.quiet() == 0
+
+    now[0] = 200
+    append(captures, {'event': 'notification', 'session_id': 's', 'kind': 'idle_prompt', 'message': '기다린다'})
+    assert tab.poll() is True
+    assert tab.quiet() == 40
+    append(captures, {'event': 'prompt', 'session_id': 's', 'prompt': '다음'})
+    tab.poll()
+    assert tab.quiet() is None
+    now[0] = 300
+    append(captures, {'event': 'turn', 'session_id': 's', 'text': 'y', 'prompts': ['다음'], 'items': [{'kind': '보고', 'title': '나', 'body': ''}]})
+    tab.poll()
+    assert tab.quiet() == 0
+
+    now[0] = 330
+    tab.save_draft({'decisions': {}})
+    now[0] = 340
+    assert tab.quiet() == 10
+    asyncio.run(tab.send('보낸 말', []))
+    assert tab.quiet() is None
+
+
 def test_turns_and_decisions_go_to_the_project_journal(tmp_path):
     captures, project, store = setup(tmp_path, [{'kind': '제안', 'title': '가', 'body': ''}])
     tab = AgentTab('t', project, '', store, captures)

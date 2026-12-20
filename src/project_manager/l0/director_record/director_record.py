@@ -10,6 +10,7 @@ from pathlib import Path
 #   settings.json   {"model": ..., "effort": ...}       옵션만. 주관적 지시(역할 글, 프롬프트)는 받지 않는다
 #   memory.json     {"next": n, "items": [...]}         기억: 경험들에서 얻은 사용자 경향 {id, kind, line, at}
 #   experience.json {"next": n, "items": [...]}         경험: 작업 지시 하나의 기록 {id, at, goal, chief, result, reaction: {kind, text}}
+#   review.json     {"through": n, "at": ...}           마지막 정리 지시가 다룬 경험 번호. 그 뒤 번호의 경험이 다음 정리 거리다
 #   chiefs/<이름>/settings.json                         디렉터가 조직한 치프. 옵션만
 #   chiefs/<이름>/duty.json   {"duty": "..."}           그 치프가 맡은 일 한 줄. 디렉터가 일을 나눌 때 읽는다. 치프 세션에 넣는 역할 지시가 아니다
 # 번호(E-n, M-n)는 지운 뒤에도 다시 쓰지 않는다. 쓰기는 임시 파일을 만든 뒤 바꿔 끼워 읽는 쪽이 반쯤 쓴 파일을 보지 않게 한다
@@ -95,6 +96,21 @@ class DirectorRecord:
 
     def remove_experience(self, ref: str) -> dict | None:
         return self._remove('experience.json', ref)
+
+    # 정리할 거리: 마지막 정리 지시가 다룬 번호 뒤로 남긴 경험. 오래된 것부터
+    def unreviewed(self) -> list[dict]:
+        data = self._read('review.json')
+        through = data.get('through') if isinstance(data, dict) and isinstance(data.get('through'), int) else 0
+        return [x for x in self._items('experience.json') if self._number('E', x['id']) > through]
+
+    # 정리 지시가 경험 ref 까지 다뤘다고 적는다. 다룬 번호는 앞으로만 간다
+    def mark_reviewed(self, ref: str) -> None:
+        n = self._number('E', ref)
+        if n < 0:
+            raise ValueError(f'경험 번호가 아니다: {ref}')
+        data = self._read('review.json')
+        through = data.get('through') if isinstance(data, dict) and isinstance(data.get('through'), int) else 0
+        self._write('review.json', {'through': max(n, through), 'at': self._now()})
 
     def reaction_counts(self) -> dict[str, int]:
         counts = dict.fromkeys(self.REACTIONS, 0)
@@ -252,6 +268,12 @@ class DirectorRecord:
         data = self._load(folder / 'duty.json')
         duty = data.get('duty') if isinstance(data, dict) and isinstance(data.get('duty'), str) else ''
         return {'name': folder.name, **self._options(self._load(folder / 'settings.json')), 'duty': duty}
+
+    # 번호 'E-3' 의 3. 다른 꼴이면 -1
+    @staticmethod
+    def _number(prefix: str, ref: str) -> int:
+        m = re.fullmatch(rf'{prefix}-(\d+)', str(ref))
+        return int(m.group(1)) if m else -1
 
     def _items(self, name: str) -> list[dict]:
         data = self._read(name)

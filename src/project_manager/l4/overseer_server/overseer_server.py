@@ -240,6 +240,7 @@ class OverseerServer:
                 if await asyncio.to_thread(self._director_changed):
                     await self._broadcast({'type': 'director'})
                 await self._relaunch_stale()
+                await self._rest_director()
             except Exception:
                 logger.exception("모듈 지도 갱신 실패")
 
@@ -252,10 +253,19 @@ class OverseerServer:
             await asyncio.to_thread(self.tabs.restart, tab.id, *size)
             await self._announce(tab)
 
-    # 디렉터 폴더의 탭을 만든다. 디렉터 설정으로 띄우고 디렉터 도구를 붙인다
+    # 쉬는 시간: 디렉터 탭이 쉬는 시간을 넘기면 정리 지시를 넣거나 맥락을 비운다(DirectorTab.rest). 한 일이 있으면 알린다
+    async def _rest_director(self) -> None:
+        for tab in [t for t in self.tabs.tabs.values() if isinstance(t, DirectorTab)]:
+            try:
+                if await tab.rest():
+                    await self._announce(tab)
+            except RuntimeError as e:
+                logger.info(f"쉬는 시간 정리를 하지 못했다: tab={tab.id}, {e}")
+
+    # 디렉터 폴더의 탭을 만든다. 디렉터 설정으로 띄우고 디렉터 도구를 붙인다. 정리 지시는 디렉터 기록을 보고 넣는다
     def _director_tab(self, tab_id: str, args: str) -> DirectorTab:
         return DirectorTab(tab_id, str(self.director.folder), args, self.store, self.captures, self._director_launch,
-                           self.records, self.mcp, self.director_mcp, self.link)
+                           self.records, self.mcp, self.director_mcp, self.link, self.director)
 
     # 디렉터 세션에 넣을 설정. 고른 모델이 받지 않는 에포트는 뺀다. 모델 목록을 아직 받지 못했으면 고른 그대로
     def _director_launch(self) -> dict:
@@ -624,6 +634,8 @@ class OverseerServer:
                 data = json.loads(msg.data)
                 if data.get('type') == 'input':
                     tab.pty.write(data['data'])
+                    # 터미널에서 치는 중이면 쉬는 것이 아니다. 쉬는 시간 정리가 친 글에 섞이지 않게 한다
+                    tab.touch()
                     # 터미널에서 응답했으면 떠 있던 확인 알림을 내린다
                     if tab.acknowledge():
                         await self._announce(tab)

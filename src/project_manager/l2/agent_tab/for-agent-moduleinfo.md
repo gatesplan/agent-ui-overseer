@@ -45,7 +45,14 @@ child_env(environ: dict[str, str], tab_id: str, project: str | None = None) -> d
     - OVERSEER_TAB 과 OVERSEER_PROJECT(탭의 프로젝트 폴더. 훅이 세션 번호를 받을 곳)를 넣는다
 
 poll() -> bool
-    새 훅 기록이 붙었거나 프로세스가 끝났으면 True.
+    새 훅 기록이 붙었거나 프로세스가 끝났으면 True. 상태만 알리는 기록(입력 대기 알림) 말고 새 기록이 붙었으면 touch 한다.
+
+quiet() -> float | None
+    쉰 시간(초). 쉬고 있을 때(stale 과 같은 기준) 마지막 활동 뒤로 흐른 시간. 쉬지 않으면 None.
+    활동: 새 훅 기록(입력 대기 알림 빼고), send, clear, 터미널 입력(서버가 touch), save_draft. 시계는 clock(기본 time.monotonic)이고 서버를 다시 띄우면 처음부터 잰다.
+
+touch() -> None
+    쉰 시간을 처음부터 다시 잰다. 서버는 터미널 창 입력이 들어올 때 부른다.
 
 async send(message: str, decisions: list[tuple[str, str, str]], comments: dict[str, list[dict]] | None = None) -> None
     raise RuntimeError    # 프로세스가 꺼져 있거나 시작 중(starting)일 때
@@ -88,7 +95,7 @@ decide_permission(request_id: str, behavior: str, message: str = '') -> None
     화면의 권한 결정을 결정 파일로 쓴다(PermissionGate.decide).
 
 save_draft(draft: dict) -> None
-    화면에서 작성 중인 처리를 남긴다. state() 의 draft 로 돌아간다.
+    화면에서 작성 중인 처리를 남긴다. state() 의 draft 로 돌아간다. 활동으로 친다(touch).
 
 acknowledge() -> bool
     터미널 창 입력이 들어오면 서버가 부른다. 떠 있던 확인 알림을 사용자가 본 것으로 치고 내린다. 내렸으면 True.

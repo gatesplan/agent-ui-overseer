@@ -196,6 +196,28 @@ def test_signature_changes_on_writes(tmp_path):
     assert r.signature() != after_chief
 
 
+# 정리할 거리: 지난 정리 지시가 다룬 번호 뒤로 남긴 경험. 오래된 것부터
+# 다룬 번호는 앞으로만 간다. 지운 번호는 다시 쓰지 않으니 번호로 가린다
+def test_unreviewed_experiences_since_last_review(tmp_path):
+    r = record(tmp_path)
+    assert r.unreviewed() == []
+    r.add_experience('a', '화면', '1')
+    r.add_experience('b', '화면', '2')
+    assert [x['id'] for x in r.unreviewed()] == ['E-1', 'E-2']
+    r.mark_reviewed('E-2')
+    assert r.unreviewed() == []
+    r.add_experience('c', '화면', '3')
+    r.mark_reviewed('E-1')
+    assert [x['id'] for x in r.unreviewed()] == ['E-3']
+    r.remove_experience('E-3')
+    r.add_experience('d', '화면', '4')
+    assert [x['id'] for x in r.unreviewed()] == ['E-4']
+    with pytest.raises(ValueError):
+        r.mark_reviewed('M-1')
+    # 다시 읽어도 남아 있다
+    assert [x['id'] for x in DirectorRecord(tmp_path / 'director').unreviewed()] == ['E-4']
+
+
 # 화면이 그릴 것을 한 번에
 def test_snapshot_for_screen(tmp_path):
     r = record(tmp_path)

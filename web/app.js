@@ -750,6 +750,8 @@ function column(s, t, isCur, prefix = 'c') {
 
 // 커맨드 패널의 카드 열. 현재 턴 사안, 다른 턴에서 아직 처리할 사안(보류에서 꺼낸 것 포함), 맨 아래에 보류한 사안
 // last: 지금 맥락의 마지막 턴. 맥락을 지운 뒤 아직 응답이 없으면 null 이고 앞 맥락에서 남은 사안만 보인다
+// 턴 머리의 맥락 바뀜 표시. 디렉터 화면에는 클리어한 자리를 표시하지 않는다
+const shownAfter = t => t.after && !(ui.page === 'overseer' && t.after === 'clear');
 function commandColumn(s, last) {
   const here = new Set(last ? last.items.map(i => i.id) : []);
   const veiled = i => statusOf(s, i) === 'held' && !ui.unveil.has(i.id);
@@ -761,7 +763,7 @@ function commandColumn(s, last) {
   const held = allItems(s).filter(veiled);
   const todo = live.filter(i => statusOf(s, i) === 'todo').length;
   const head = last
-    ? `<div class="col-title"><b>TURN ${turnLabel(last)}${last.wrapup ? '<i class="wrap-tag">정리</i>' : ''}${last.after ? `<i class="wrap-tag" title="이 턴 앞에서 에이전트 맥락이 바뀌었다">${esc(last.after)}</i>` : ''}${last.parts > 1 ? `<i class="wrap-tag" title="작업 중에 넣은 입력까지 이어서 처리해 응답이 ${last.parts}번 나온 턴">응답 ${last.parts}</i>` : ''}</b><span>사안 ${last.items.length}${todo ? ` · 미처리 ${todo}` : ''}</span></div>
+    ? `<div class="col-title"><b>TURN ${turnLabel(last)}${last.wrapup ? '<i class="wrap-tag">정리</i>' : ''}${shownAfter(last) ? `<i class="wrap-tag" title="이 턴 앞에서 에이전트 맥락이 바뀌었다">${esc(last.after)}</i>` : ''}${last.parts > 1 ? `<i class="wrap-tag" title="작업 중에 넣은 입력까지 이어서 처리해 응답이 ${last.parts}번 나온 턴">응답 ${last.parts}</i>` : ''}</b><span>사안 ${last.items.length}${todo ? ` · 미처리 ${todo}` : ''}</span></div>
       ${promptBlock(last.id, last.prompt)}`
     : `<div class="col-title"><b>TURN ${nextTurnLabel(s)}</b><span>${todo ? `앞 맥락 미처리 ${todo}` : ''}</span></div>`;
   const empty = !last && !live.length
@@ -940,13 +942,14 @@ function renderMain(s) {
     return { html: `<section class="cmd-pane">${bar('')}${attentionBar(s)}<div class="empty">${msg}<br><small>${sub}</small></div></section>`, cols: null };
   }
   // 지금 맥락의 턴. /clear 뒤 아직 응답이 없으면 앞 맥락의 마지막 턴은 가운데 칸에 두지 않는다
+  // 디렉터는 클리어로 에이전트 맥락만 비운다. 화면의 대화는 끊지 않고 이어서 보이고, 앞 맥락을 접는 단추도 두지 않는다
   const tail = s.turns[s.turns.length - 1];
-  const last = tail && (tail.session >= s.session || ui.showOld.has(s.id)) ? tail : null;
+  const last = tail && (tail.session >= s.session || ov || ui.showOld.has(s.id)) ? tail : null;
   const fresh = !last && !roundItems(s).length;
   const shown = visibleTurns(s);
   const past = shown.filter(t => t !== last);
   const folded = s.turns.length - shown.length;
-  const old = s.turns.some(t => t.session < s.session) && (folded || ui.showOld.has(s.id))
+  const old = !ov && s.turns.some(t => t.session < s.session) && (folded || ui.showOld.has(s.id))
     ? `<button class="pane-rec pane-old ${ui.showOld.has(s.id) ? 'on' : ''}" data-oldturns title="마지막 /clear 앞의 턴">${folded ? `이전 맥락 ${folded}턴 보기` : '이전 맥락 접기'}</button>` : '';
   const strip = ov ? '' : `<button class="past-strip ${ui.past ? 'on' : ''}" data-past title="${ui.past ? '지난 턴 접기' : '지난 턴 펼치기'}" ${past.length ? '' : 'disabled'}><span>지난 턴 · ${past.length}</span></button>`;
   const html = `${strip}

@@ -4,6 +4,7 @@ import os
 import re
 import shlex
 import subprocess
+import time
 from pathlib import Path
 
 from loguru import logger
@@ -82,6 +83,9 @@ class AgentTab:
         self._applied: dict | None = None
         # 쉴 때 이어서 다시 띄우라는 요청. 패널 도구처럼 세션을 새로 띄워야 바뀌는 것을 고쳤을 때(restart_server.ps1 -Tabs)
         self._relaunch = False
+        # 쉰 시간을 재는 시계(초). 마지막 활동 시각부터 잰다. 서버를 다시 띄우면 그때부터 다시 잰다
+        self.clock = time.monotonic
+        self._active_at = self.clock()
         self.gate = PermissionGate(captures_dir.parent / 'permissions', None)
         self.records = records
         self.project = ProjectKey.of(cwd)
@@ -235,10 +239,13 @@ class AgentTab:
 
     # 새 훅 기록이 붙었거나 프로세스가 끝났으면 True
     def poll(self) -> bool:
+        seen = len(self.log.events)
         changed = self.log.poll()
         if changed:
             self._sending = False
             self.write_journal()
+            if any(not TurnBuilder.status_only(e) for e in self.log.events[seen:]):
+                self.touch()
         if self._was_alive and not self.alive:
             self._was_alive = False
             changed = True
@@ -256,6 +263,7 @@ class AgentTab:
         self.sync_records()
         logger.info(f"전송: tab={self.id}, decisions={len(decisions)}, len={len(message)}")
         self._sending = True
+        self.touch()
         try:
             await asyncio.to_thread(self.pty.submit, message, True)
         except RuntimeError:
@@ -278,6 +286,7 @@ class AgentTab:
         self.journal.add_decisions(decisions + self.takeovers(decisions) + [(i, 'hold', '') for i in holds], comments=comments)
         self.sync_records()
         logger.info(f"clear: tab={self.id}, decisions={len(decisions)}, held={holds}")
+        self.touch()
         await asyncio.to_thread(self.pty.submit, '/clear', False)
         return holds
 
@@ -308,6 +317,15 @@ class AgentTab:
         self._relaunch = True
         logger.info(f"쉴 때 다시 띄우기 요청: tab={self.id}")
         return True
+
+    # 쉰 시간(초): 쉬고 있을 때 마지막 활동 뒤로 흐른 시간. 쉬지 않으면(꺼짐, 시작 중, 작업 중, 사용자 확인 대기) None
+    # 활동은 새 훅 기록(입력 대기 알림 빼고), 보내기, 터미널 입력, 작성 중인 처리 저장이다
+    def quiet(self) -> float | None:
+        return self.clock() - self._active_at if self._idle() else None
+
+    # 사용자나 에이전트가 움직였다. 쉰 시간을 처음부터 다시 잰다. 서버는 터미널 입력이 들어올 때 부른다
+    def touch(self) -> None:
+        self._active_at = self.clock()
 
     def _idle(self) -> bool:
         if not self.alive or self.starting or self._sending:
@@ -434,6 +452,7 @@ class AgentTab:
     # 화면에서 작성 중인 처리. state() 의 draft 로 돌아간다
     def save_draft(self, draft: dict) -> None:
         self.store.save_draft(self.id, draft)
+        self.touch()
 
     # 터미널 창에 입력이 들어오면 떠 있던 확인 알림은 사용자가 본 것으로 친다. 알림을 내렸으면 True
     def acknowledge(self) -> bool:

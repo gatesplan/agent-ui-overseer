@@ -392,3 +392,27 @@ def test_stale_tabs_are_relaunched(tmp_path):
     server._announce = announce
     asyncio.run(server._relaunch_stale())
     assert restarted == [('a', 30, 100)] and announced == ['a']
+
+
+# 쉬는 시간 정리: 디렉터 탭에 쉴 때인지 묻고, 정리 지시를 넣었거나 맥락을 비웠으면 알린다. 다른 탭에는 묻지 않는다
+def test_director_rest_is_checked_and_announced(tmp_path, monkeypatch):
+    from project_manager.l3.director_tab import DirectorTab
+    server, sent = server_with(tmp_path, FakePlan())
+    director = server._director_tab('d', '')
+    answers = ['review', None, 'clear']
+    asked = []
+
+    async def rest(self):
+        asked.append(self.id)
+        return answers[len(asked) - 1]
+    monkeypatch.setattr(DirectorTab, 'rest', rest)
+    server.tabs.tabs = {'d': director, 'x': StaleTab('x', False)}
+    announced = []
+
+    async def announce(tab):
+        announced.append(tab.id)
+    server._announce = announce
+    for _ in answers:
+        asyncio.run(server._rest_director())
+    assert asked == ['d', 'd', 'd'] and announced == ['d', 'd']
+    assert director.record is server.director

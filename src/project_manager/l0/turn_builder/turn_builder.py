@@ -122,6 +122,11 @@ class TurnBuilder:
             'attention': attention,
         }
 
+    # 상태만 알리는 기록(입력 대기 알림 등)인가. 사용자도 에이전트도 움직이지 않았다
+    @staticmethod
+    def status_only(e: dict) -> bool:
+        return e.get('event') == 'notification' and e.get('kind') in QUIET_NOTICES
+
     def _new(self, session: int, n: int, e: dict, prompts: list[str], after: str | None) -> dict:
         tid = f'{session}S-{n}'
         items = [self._item(item, f'{tid}-{k}') for k, item in enumerate(e.get('items') or [], 1)]

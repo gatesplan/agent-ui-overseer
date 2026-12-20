@@ -29,6 +29,9 @@ build(events: list[dict]) -> dict
     attention: 터미널 확인을 기다리는 알림 {message, kind, at, seq}. 대기 알림(QUIET_NOTICES)은 넣지 않고,
       뒤에 입력, 턴, 세션 시작, 권한 결정이 오면 끝난 것으로 본다. seq 는 기록 위치(AgentTab 이 터미널 입력으로 내릴 때 쓴다)
 
+status_only(e: dict) -> bool    # staticmethod
+    상태만 알리는 기록(대기 알림 QUIET_NOTICES)인가. AgentTab 이 쉰 시간을 잴 때 활동에서 뺀다.
+
 ## 턴 경계
 
 - 패널의 턴은 사용자가 한 번에 처리할 묶음이다. 에이전트가 사용자에게 돌려주지 않고 이어 간 응답은 같은 턴이다.
