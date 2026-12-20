@@ -114,28 +114,53 @@ def test_reaction_counts(tmp_path):
     assert r.reaction_counts() == {'pos': 1, 'neg': 1, 'none': 2, 'late': 0}
 
 
-# 치프 조직: 디렉터 폴더 안에 치프 폴더를 만들고 옵션만 든 설정을 적는다
+# 치프 조직: 디렉터 폴더 안에 치프 폴더를 만들고 옵션만 든 설정과 맡은 일 한 줄을 따로 적는다
 def test_chiefs_are_folders_with_option_settings(tmp_path):
     r = record(tmp_path)
     assert r.chiefs() == []
-    got = r.add_chief('화면', 'sonnet', 'medium')
-    assert got == {'name': '화면', 'model': 'sonnet', 'effort': 'medium'}
-    settings = tmp_path / 'director' / 'chiefs' / '화면' / 'settings.json'
-    assert json.loads(settings.read_text(encoding='utf-8')) == {'model': 'sonnet', 'effort': 'medium'}
-    r.add_chief('서버 API', 'opus', 'high')
+    got = r.add_chief('화면', '패널 화면의 배치와 스타일', 'sonnet', 'medium')
+    assert got == {'name': '화면', 'model': 'sonnet', 'effort': 'medium', 'duty': '패널 화면의 배치와 스타일'}
+    folder = tmp_path / 'director' / 'chiefs' / '화면'
+    assert json.loads((folder / 'settings.json').read_text(encoding='utf-8')) == {'model': 'sonnet', 'effort': 'medium'}
+    assert json.loads((folder / 'duty.json').read_text(encoding='utf-8')) == {'duty': '패널 화면의 배치와 스타일'}
+    r.add_chief('서버 API', '패널 서버의 요청 경로', 'opus', 'high')
     assert [c['name'] for c in r.chiefs()] == ['서버 API', '화면']
+    assert r.chiefs()[1] == got
     with pytest.raises(ValueError):
-        r.add_chief('화면', 'opus', 'high')
+        r.add_chief('화면', '다른 일', 'opus', 'high')
     for bad in ['', '  ', 'UI/UX', '..', 'a\\b', 'x' * 41, '이름?']:
         with pytest.raises(ValueError):
-            r.add_chief(bad, 'opus', 'high')
+            r.add_chief(bad, '맡은 일', 'opus', 'high')
     with pytest.raises(ValueError):
-        r.add_chief('테스트', 'opus', 'ultra')
+        r.add_chief('테스트', '맡은 일', 'opus', 'ultra')
+    for bad_duty in ['', '  ', '두 줄\n맡은 일']:
+        with pytest.raises(ValueError):
+            r.add_chief('테스트', bad_duty, 'opus', 'high')
     assert not (tmp_path / 'director' / 'chiefs' / '테스트').exists()
 
 
-# 세션에 넣을 글: 목표와 기억. 경험은 넣지 않는다
-def test_briefing_has_goals_and_memory_not_experience(tmp_path):
+# 맡은 일은 넓어지거나 바뀌면 고친다. 설정은 건드리지 않는다. 맡은 일이 적히지 않은 치프는 빈 글로 보인다
+def test_chief_duty_can_change(tmp_path):
+    r = record(tmp_path)
+    r.add_chief('화면', '패널 화면의 배치', 'sonnet', 'medium')
+    changed = r.set_chief_duty('화면', '패널 화면의 배치와 스타일, 모바일 대응')
+    assert changed == {'name': '화면', 'model': 'sonnet', 'effort': 'medium', 'duty': '패널 화면의 배치와 스타일, 모바일 대응'}
+    assert r.chiefs() == [changed]
+    assert r.set_chief_duty('없는 치프', '맡은 일') is None
+    with pytest.raises(ValueError):
+        r.set_chief_duty('화면', '두 줄\n맡은 일')
+    # 디렉터 폴더에도 settings.json 이 있다. 이름이 치프 폴더 밖을 가리키면 쓰지 않는다
+    r.set_settings(model='opus')
+    with pytest.raises(ValueError):
+        r.set_chief_duty('..', '맡은 일')
+    assert not (tmp_path / 'director' / 'duty.json').exists()
+    assert r.chiefs() == [changed]
+    (tmp_path / 'director' / 'chiefs' / '화면' / 'duty.json').unlink()
+    assert r.chiefs()[0]['duty'] == ''
+
+
+# 세션에 넣을 글: 목표, 기억, 치프 목록. 경험은 넣지 않는다
+def test_briefing_has_goals_memory_and_chiefs_not_experience(tmp_path):
     r = record(tmp_path)
     r.add_experience('분수 표기를 정한다', 'math-engine', '가분수로 내게 고쳤다', 'neg')
     empty = r.briefing()
@@ -147,6 +172,13 @@ def test_briefing_has_goals_and_memory_not_experience(tmp_path):
     assert '[추구하는 가치] 빨리 끝내는 것보다 확인된 결과를 앞세운다' in text
     assert '[나중에 반려] 테스트 없이' in text
     assert '분수 표기' not in text
+    assert '## 치프' in empty and empty.count('아직 없다') == 2
+    r.add_chief('화면', '패널 화면의 배치와 스타일', 'sonnet', 'medium')
+    r.add_chief('서버', '패널 서버의 요청 경로', 'default', '')
+    text = r.briefing()
+    assert '- 화면 (sonnet, medium): 패널 화면의 배치와 스타일' in text
+    assert '- 서버 (default, 에포트 기본): 패널 서버의 요청 경로' in text
+    assert text.count('아직 없다') == 0
 
 
 # 서명: 기록이나 치프가 바뀌면 달라진다. 화면이 다시 받을지 판단한다
@@ -156,9 +188,12 @@ def test_signature_changes_on_writes(tmp_path):
     r.add_memory('pos', '좋게 본다')
     after_memory = r.signature()
     assert after_memory != before
-    r.add_chief('화면', 'opus', 'high')
-    assert r.signature() != after_memory
+    r.add_chief('화면', '패널 화면', 'opus', 'high')
+    after_chief = r.signature()
+    assert after_chief != after_memory
     assert r.signature() == r.signature()
+    r.set_chief_duty('화면', '패널 화면과 스타일')
+    assert r.signature() != after_chief
 
 
 # 화면이 그릴 것을 한 번에
@@ -167,8 +202,8 @@ def test_snapshot_for_screen(tmp_path):
     r.set_settings(model='opus', effort='high')
     r.add_memory('pos', '좋게 본다')
     r.add_experience('a', '화면', '끝')
-    r.add_chief('화면', 'opus', 'high')
+    r.add_chief('화면', '패널 화면', 'opus', 'high')
     snap = r.snapshot()
     assert snap['goals'] == r.goals() and snap['settings'] == {'model': 'opus', 'effort': 'high'}
     assert [m['id'] for m in snap['memory']] == ['M-1'] and [x['id'] for x in snap['experience']] == ['E-1']
-    assert snap['chiefs'] == [{'name': '화면', 'model': 'opus', 'effort': 'high'}]
+    assert snap['chiefs'] == [{'name': '화면', 'model': 'opus', 'effort': 'high', 'duty': '패널 화면'}]

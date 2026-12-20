@@ -12,7 +12,9 @@ INSTRUCTIONS = (
     '그때는 반응이 없다가 나중에 반려하거나 다시 시키면 그 경험을 late 로 고친다. '
     '기억은 경험들에서 얻은 사용자 경향이고 세션이 시작할 때 들어간다. 정리할 때 memory_add, memory_edit, memory_remove 로 고친다. '
     '사용자의 말투 하나에 반응하지 말고 reactions 로 이 사용자의 평소 반응과 견줘 판단한다. '
-    '새 부서가 필요하면 chief_create 로 치프를 조직한다. 치프 설정은 모델과 에포트 옵션뿐이다.'
+    '새 부서가 필요하면 chief_create 로 치프를 조직한다. 치프 설정은 모델과 에포트 옵션뿐이다. '
+    '만들 때 그 부서가 맡는 일을 한 줄로 함께 적는다. 맡은 일은 치프 세션에 넣는 역할 지시가 아니라, 일을 어느 치프에게 맡길지 고를 때 읽는 그 부서의 책임이다. '
+    '치프 목록은 세션이 시작할 때 들어간다. 맡은 일이 넓어지거나 바뀌면 chief_edit 로 고친다.'
 )
 READ_ONLY = ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=False)
 WRITE = ToolAnnotations(read_only_hint=False, destructive_hint=False, idempotent_hint=False, open_world_hint=False)
@@ -45,8 +47,11 @@ class DirectorMcp:
         add(self.reactions, name='reactions', annotations=READ_ONLY,
             description='사용자 반응의 수와 비율. 경험에 남긴 반응과 패널 카드 처리(승인, 수정, 기각 등). 이 사용자의 평소 반응을 아는 기준으로 쓴다.')
         add(self.chief_create, name='chief_create', annotations=WRITE,
-            description='새 부서(치프)를 조직한다. name 은 폴더 이름이 된다(\\ / : * ? " < > | 는 쓸 수 없다). model 은 /model 값(opus, sonnet 등). ' + EFFORT_HELP)
-        add(self.chiefs, name='chiefs', annotations=READ_ONLY, description='조직된 치프 목록과 각 치프의 모델, 에포트.')
+            description='새 부서(치프)를 조직한다. name 은 폴더 이름이 된다(\\ / : * ? " < > | 는 쓸 수 없다). '
+                        'duty: 그 부서가 맡는 일 한 줄. 어떻게 하는지가 아니라 무엇을 맡는지 쓴다. model 은 /model 값(opus, sonnet 등). ' + EFFORT_HELP)
+        add(self.chief_edit, name='chief_edit', annotations=WRITE,
+            description='치프가 맡은 일 한 줄(duty)을 바꾼다. 맡은 일이 넓어지거나 바뀌었을 때 쓴다. 모델, 에포트는 바꾸지 않는다.')
+        add(self.chiefs, name='chiefs', annotations=READ_ONLY, description='조직된 치프 목록. 한 줄에 이름 (모델, 에포트): 맡은 일.')
 
     # 경험 --------------------------------------------------------------------
 
@@ -108,15 +113,22 @@ class DirectorMcp:
     def reactions(self) -> str:
         return self.stats.text()
 
-    def chief_create(self, name: str, model: str, effort: str = '') -> str:
+    def chief_create(self, name: str, duty: str, model: str, effort: str = '') -> str:
         try:
-            c = self.record.add_chief(name, model, effort)
+            c = self.record.add_chief(name, duty, model, effort)
         except ValueError as e:
             return f'실패: {e}'
-        return f'만듦: {self._chief_line(c)}'
+        return f'만듦: {DirectorRecord.chief_line(c)}'
+
+    def chief_edit(self, name: str, duty: str) -> str:
+        try:
+            c = self.record.set_chief_duty(name, duty)
+        except ValueError as e:
+            return f'실패: {e}'
+        return f'고침: {DirectorRecord.chief_line(c)}' if c else f'실패: 없는 치프다: {name}'
 
     def chiefs(self) -> str:
-        return '\n'.join(self._chief_line(c) for c in self.record.chiefs()) or '조직된 치프가 아직 없다'
+        return '\n'.join(DirectorRecord.chief_line(c) for c in self.record.chiefs()) or '조직된 치프가 아직 없다'
 
     def run(self) -> None:
         self.server.run()
@@ -131,7 +143,3 @@ class DirectorMcp:
     @staticmethod
     def _memory_line(m: dict) -> str:
         return f'{m["id"]} [{DirectorRecord.MEMORY_KINDS[m["kind"]]}] {m["line"]}'
-
-    @staticmethod
-    def _chief_line(c: dict) -> str:
-        return f'{c["name"]} · {c["model"]} · {c["effort"] or "에포트 기본"}'

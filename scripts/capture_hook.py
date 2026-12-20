@@ -40,7 +40,7 @@ def main() -> int:
         # 기록 목록은 세션 시작(목록 주입)과 입력(변경 고지) 때만 읽는다
         starts = hook_input.get('hook_event_name') in ('SessionStart', 'UserPromptSubmit')
         records = RecordStore() if starts else None
-        # 디렉터 폴더에서 띄운 세션이면 디렉터의 목표와 기억도 넣는다. 다른 폴더인지는 CaptureHook 이 가린다
+        # 디렉터 폴더에서 띄운 세션이면 디렉터의 목표, 기억, 치프 목록도 넣는다. 다른 폴더인지는 CaptureHook 이 가린다
         director = DirectorRecord(DATA / 'director') if starts else None
         out = CaptureHook(DATA / 'captures', InstallLayout().protocol, gate, records, director).run(hook_input, TAB, PROJECT)
         if out:

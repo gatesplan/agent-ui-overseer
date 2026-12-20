@@ -11,11 +11,12 @@ from pathlib import Path
 #   memory.json     {"next": n, "items": [...]}         기억: 경험들에서 얻은 사용자 경향 {id, kind, line, at}
 #   experience.json {"next": n, "items": [...]}         경험: 작업 지시 하나의 기록 {id, at, goal, chief, result, reaction: {kind, text}}
 #   chiefs/<이름>/settings.json                         디렉터가 조직한 치프. 옵션만
+#   chiefs/<이름>/duty.json   {"duty": "..."}           그 치프가 맡은 일 한 줄. 디렉터가 일을 나눌 때 읽는다. 치프 세션에 넣는 역할 지시가 아니다
 # 번호(E-n, M-n)는 지운 뒤에도 다시 쓰지 않는다. 쓰기는 임시 파일을 만든 뒤 바꿔 끼워 읽는 쪽이 반쯤 쓴 파일을 보지 않게 한다
 
 
-# 디렉터의 목표, 기억, 경험, 설정과 디렉터가 조직한 치프의 설정을 디렉터 폴더에 지킨다
-# 디렉터 세션은 MCP 도구로, 화면은 패널 서버로 이 기록을 읽고 쓴다. 세션에는 목표와 기억만 넣고 경험은 도구로 찾게 한다
+# 디렉터의 목표, 기억, 경험, 설정과 디렉터가 조직한 치프의 설정, 맡은 일을 디렉터 폴더에 지킨다
+# 디렉터 세션은 MCP 도구로, 화면은 패널 서버로 이 기록을 읽고 쓴다. 세션에는 목표, 기억, 치프 목록을 넣고 경험은 도구로 찾게 한다
 class DirectorRecord:
     # 사용자가 정한 디렉터 목표. 목표 파일이 없을 때 쓴다
     GOALS = (
@@ -127,32 +128,45 @@ class DirectorRecord:
         root = self.folder / 'chiefs'
         if not root.is_dir():
             return []
-        out = []
-        for d in sorted(root.iterdir(), key=lambda p: p.name):
-            if (d / 'settings.json').is_file():
-                out.append({'name': d.name, **self._options(self._load(d / 'settings.json'))})
-        return out
+        return [self._chief(d) for d in sorted(root.iterdir(), key=lambda p: p.name) if (d / 'settings.json').is_file()]
 
-    # 치프 폴더를 만들고 옵션을 적는다. 같은 이름이 있거나 이름, 옵션이 잘못되면 아무것도 만들지 않는다
-    def add_chief(self, name: str, model: str, effort: str) -> dict:
+    # 치프 폴더를 만들고 옵션과 맡은 일을 적는다. 같은 이름이 있거나 이름, 맡은 일, 옵션이 잘못되면 아무것도 만들지 않는다
+    def add_chief(self, name: str, duty: str, model: str, effort: str) -> dict:
         name = self._chief_name(name)
+        duty = self._duty(duty)
         settings = {**self.DEFAULTS, **self._check_options({'model': model, 'effort': effort})}
         folder = self.folder / 'chiefs' / name
         if folder.exists():
             raise ValueError(f'이미 있는 치프다: {name}')
         folder.mkdir(parents=True)
         self._dump(folder / 'settings.json', settings)
-        return {'name': name, **settings}
+        self._dump(folder / 'duty.json', {'duty': duty})
+        return {'name': name, **settings, 'duty': duty}
+
+    # 맡은 일 한 줄을 바꾼다. 설정은 그대로다. 없는 치프면 None. 이름은 만들 때와 같이 검사해 치프 폴더 밖을 가리키지 못하게 한다
+    def set_chief_duty(self, name: str, duty: str) -> dict | None:
+        folder = self.folder / 'chiefs' / self._chief_name(name)
+        if not (folder / 'settings.json').is_file():
+            return None
+        self._dump(folder / 'duty.json', {'duty': self._duty(duty)})
+        return self._chief(folder)
+
+    # 치프 한 줄: 이름 (모델, 에포트): 맡은 일. 세션 시작 글과 디렉터 도구가 같은 꼴로 보인다
+    @staticmethod
+    def chief_line(c: dict) -> str:
+        return f'{c["name"]} ({c["model"]}, {c["effort"] or "에포트 기본"}): {c["duty"] or "맡은 일이 적히지 않았다"}'
 
     # 세션과 화면 -------------------------------------------------------------
 
-    # 디렉터 세션이 시작할 때 넣는 글: 목표와 기억. 경험은 넣지 않는다
+    # 디렉터 세션이 시작할 때 넣는 글: 목표, 기억, 치프 목록. 경험은 넣지 않는다
     def briefing(self) -> str:
         lines = ['## 디렉터 목표', '']
         lines += [f'{i}. {g}' for i, g in enumerate(self.goals(), 1)]
         lines += ['', '## 기억: 경험에서 얻은 사용자 경향', '']
         memory = self.memory()
         lines += [f'- [{self.MEMORY_KINDS[m["kind"]]}] {m["line"]}' for m in memory] or ['아직 없다']
+        lines += ['', '## 치프: 디렉터가 조직한 부서와 맡은 일', '']
+        lines += [f'- {self.chief_line(c)}' for c in self.chiefs()] or ['아직 없다']
         lines += ['', '경험(작업 지시마다 하나)은 여기 넣지 않는다. 필요할 때 experience_search 로 찾는다']
         return '\n'.join(lines)
 
@@ -166,7 +180,7 @@ class DirectorRecord:
         paths = [self.folder / n for n in ('goals.json', 'settings.json', 'memory.json', 'experience.json')]
         root = self.folder / 'chiefs'
         if root.is_dir():
-            paths += sorted(root.glob('*/settings.json'))
+            paths += sorted([*root.glob('*/settings.json'), *root.glob('*/duty.json')])
         out = []
         for p in paths:
             try:
@@ -226,6 +240,18 @@ class DirectorRecord:
         if len(name) > self.CHIEF_NAME_MAX:
             raise ValueError(f'치프 이름은 {self.CHIEF_NAME_MAX}자까지다')
         return name
+
+    def _duty(self, duty: str) -> str:
+        duty = self._text('duty', duty)
+        if '\n' in duty or '\r' in duty:
+            raise ValueError('맡은 일은 한 줄로 쓴다')
+        return duty
+
+    # 치프 폴더 하나. 맡은 일이 적히지 않았으면 빈 글
+    def _chief(self, folder: Path) -> dict:
+        data = self._load(folder / 'duty.json')
+        duty = data.get('duty') if isinstance(data, dict) and isinstance(data.get('duty'), str) else ''
+        return {'name': folder.name, **self._options(self._load(folder / 'settings.json')), 'duty': duty}
 
     def _items(self, name: str) -> list[dict]:
         data = self._read(name)

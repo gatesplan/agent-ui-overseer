@@ -15,7 +15,7 @@ def test_tool_names(tmp_path):
     mcp, _ = tools(tmp_path)
     names = {t.name for t in asyncio.run(mcp.server.list_tools())}
     assert names == {'experience_add', 'experience_search', 'experience_view', 'experience_edit', 'experience_remove',
-                     'memory_view', 'memory_add', 'memory_edit', 'memory_remove', 'reactions', 'chief_create', 'chiefs'}
+                     'memory_view', 'memory_add', 'memory_edit', 'memory_remove', 'reactions', 'chief_create', 'chief_edit', 'chiefs'}
 
 
 # 경험: 남기고, 찾고, 보고, 고치고, 지운다. 잘못된 값은 실패 글로 돌려준다
@@ -55,7 +55,12 @@ def test_reactions_and_chiefs(tmp_path):
     record.add_experience('x', '화면', '끝', 'pos')
     assert '긍정 반응 1건' in mcp.reactions()
     assert '아직 없다' in mcp.chiefs()
-    assert mcp.chief_create('화면', 'sonnet', 'medium').startswith('만듦: 화면')
-    assert mcp.chief_create('화면', 'opus', 'high').startswith('실패:')
-    assert mcp.chief_create('UI/UX', 'opus', 'high').startswith('실패:')
-    assert '화면 · sonnet · medium' in mcp.chiefs()
+    assert mcp.chief_create('화면', '패널 화면의 배치', 'sonnet', 'medium').startswith('만듦: 화면')
+    assert mcp.chief_create('화면', '다른 일', 'opus', 'high').startswith('실패:')
+    assert mcp.chief_create('UI/UX', '화면', 'opus', 'high').startswith('실패:')
+    assert mcp.chief_create('빈 일', '', 'opus', 'high').startswith('실패:')
+    assert '화면 (sonnet, medium): 패널 화면의 배치' in mcp.chiefs()
+    assert mcp.chief_edit('화면', '패널 화면의 배치와 스타일') == '고침: 화면 (sonnet, medium): 패널 화면의 배치와 스타일'
+    assert mcp.chief_edit('없는 치프', '맡은 일').startswith('실패:')
+    assert mcp.chief_edit('화면', '두 줄\n맡은 일').startswith('실패:')
+    assert '화면 (sonnet, medium): 패널 화면의 배치와 스타일' in mcp.chiefs()
