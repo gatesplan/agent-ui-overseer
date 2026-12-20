@@ -6,7 +6,8 @@ def test_repository_layout_points_to_web_docs_scripts():
     assert not layout.installed
     assert (layout.web / 'index.html').is_file()
     assert layout.protocol.name == 'item-protocol.md' and layout.protocol.is_file()
-    assert layout.hook_script.is_file() and layout.mcp_script.is_file()
+    assert layout.hook_script.is_file() and layout.mcp_script.is_file() and layout.nn_recorder.is_file()
+    assert layout.director_mcp_script.is_file()
 
 
 def test_installed_layout_uses_assets_inside_package(tmp_path):
@@ -17,6 +18,7 @@ def test_installed_layout_uses_assets_inside_package(tmp_path):
     assert layout.web == package / '_assets' / 'web'
     assert layout.protocol == package / '_assets' / 'item-protocol.md'
     assert layout.hook_script == package / '_assets' / 'scripts' / 'capture_hook.py'
+    assert layout.director_mcp_script == package / '_assets' / 'scripts' / 'director_mcp.py'
 
 
 def test_data_folder_from_env_or_home(monkeypatch, tmp_path):

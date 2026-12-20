@@ -64,12 +64,17 @@ class FakePty:
 
     def __init__(self):
         self.typed = []
+        self.meta = {}
 
     def write(self, data):
         self.typed.append(data)
 
-    def paste(self, text):
-        self.typed.append(text)
+    # 보관 프로세스가 글을 넣고 Enter 를 친다
+    def submit(self, text, paste=True):
+        self.typed += [text, '\r']
+
+    def set_meta(self, **values):
+        self.meta.update(values)
 
 
 def test_turns_and_decisions_go_to_the_project_journal(tmp_path):
@@ -195,7 +200,7 @@ def test_note_map_keys_modules_by_package_when_several_packages_have_maps(tmp_pa
 
 
 def test_argv_runs_launch_line_first_through_a_batch_file(tmp_path):
-    captures, project, store = setup(tmp_path)
+    captures, project, store = setup(tmp_path, [])
     tab = AgentTab('t', project, '--x', store, captures)
     # 실행 환경이 없으면 지금처럼 바로 claude. 이어서 띄우면 마지막 세션을 붙인다
     assert tab.argv() == ['cmd.exe', '/c', 'claude', '--x']
@@ -212,6 +217,22 @@ def test_argv_runs_launch_line_first_through_a_batch_file(tmp_path):
     assert tab.state()['launch'].startswith('call "C:\\my envs')
     tab.set_launch('')
     assert tab.argv() == ['cmd.exe', '/c', 'claude', '--x']
+
+
+# 대화가 하나도 없는 세션(첫 입력 전, /clear 직후)은 이어서 띄울 수 없다. CLI 가 대화를 찾지 못하고 꺼진다. 그때는 새로 띄운다
+def test_resume_only_a_session_with_conversation(tmp_path):
+    captures, project, store = setup(tmp_path)
+    tab = AgentTab('t', project, '', store, captures)
+    assert '--resume' not in tab.argv(resume=True)
+    with (captures / 't.jsonl').open('a', encoding='utf-8') as f:
+        f.write(json.dumps({'event': 'prompt', 'session_id': 's', 'prompt': '첫 입력'}, ensure_ascii=False) + '\n')
+    tab.poll()
+    assert tab.argv(resume=True)[-2:] == ['--resume', 's']
+    # 대화가 있는 세션을 이어서 띄우면 시작 기록에 그때까지의 줄 수가 남는다
+    with (captures / 't.jsonl').open('a', encoding='utf-8') as f:
+        f.write(json.dumps({'event': 'session_start', 'session_id': 'r', 'source': 'resume', 'session': 2, 'transcript_rows': 12}) + '\n')
+    tab.poll()
+    assert tab.argv(resume=True)[-2:] == ['--resume', 'r']
 
 
 @pytest.mark.skipif(os.name != 'nt', reason='OEM 코드 페이지는 Windows 에만 있다')
@@ -280,36 +301,47 @@ def test_answers_count_turn_ends(tmp_path):
     assert tab.answers == 2
 
 
-# 모델 교체: 쉬고 있을 때만 `/model <값>` 을 친다. 고른 값은 다음 응답이 올 때까지 보이고, 그 뒤엔 응답한 모델을 믿는다
-def test_set_model_types_model_command_and_pick_lasts_until_next_answer(tmp_path):
+# 모델 교체: 고른 모델은 그 탭에 남고 터미널에는 치지 않는다. /model 은 사용자 전역 기본 모델까지 바꾼다
+# 다음에 띄울 때 실행 인자로 넘기고, 떠 있는 세션이 다른 모델로 떴으면 쉴 때 다시 띄울 대상(stale)이 된다. 'default' 는 고른 것을 지운다
+def test_set_model_keeps_choice_for_the_next_launch_of_this_tab(tmp_path):
     captures, project, store = setup(tmp_path, [{'kind': '보고', 'title': '가', 'body': ''}])
     log = captures / 't.jsonl'
     with log.open('a', encoding='utf-8') as f:
         f.write(json.dumps({'event': 'turn', 'session_id': 's', 'text': 'y', 'items': [], 'usage': {'model': 'claude-opus-5-5', 'calls': 1}}) + '\n')
-    tab = AgentTab('t', project, '', store, captures)
+    tab = AgentTab('t', project, '--x', store, captures)
     tab.pty = FakePty()
     assert (tab.state()['model'], tab.state()['modelPick']) == ('claude-opus-5-5', None)
 
-    # 터미널에 그대로 치는 값이라 모양이 다른 글은 받지 않는다
+    # 실행 인자로 넘기는 값이라 모양이 다른 글은 받지 않는다
     for bad in ['', 'opus; rm', 'a b', '/model', 'x' * 80]:
         with pytest.raises(ValueError):
-            asyncio.run(tab.set_model(bad))
+            tab.set_model(bad)
+
+    # 띄운 적이 없으면(복원 직후) 다시 띄울 대상이 아니다
+    tab.set_model('fable')
     assert tab.pty.typed == []
+    assert tab.state()['modelPick'] == 'fable'
+    assert tab.stale() is False
+    assert tab.argv() == ['cmd.exe', '/c', 'claude', '--x', '--model', 'fable']
+    assert tab.stale() is False
 
-    asyncio.run(tab.set_model('fable'))
-    assert tab.pty.typed == ['/model fable', '\r']
-    assert (tab.state()['model'], tab.state()['modelPick']) == ('claude-opus-5-5', 'fable')
-
+    tab.set_model('opus')
+    assert tab.stale() is True
+    # 작업 중에는 미룬다
     with log.open('a', encoding='utf-8') as f:
         f.write(json.dumps({'event': 'prompt', 'session_id': 's', 'prompt': '다음'}) + '\n')
     tab.poll()
-    # 작업 중에는 치지 않는다
-    with pytest.raises(RuntimeError):
-        asyncio.run(tab.set_model('opus'))
+    assert tab.stale() is False
     with log.open('a', encoding='utf-8') as f:
-        f.write(json.dumps({'event': 'turn', 'session_id': 's', 'text': 'z', 'items': [], 'usage': {'model': 'claude-fable-5-2', 'calls': 1}}) + '\n')
+        f.write(json.dumps({'event': 'turn', 'session_id': 's', 'text': 'z', 'items': []}) + '\n')
     tab.poll()
-    assert (tab.state()['model'], tab.state()['modelPick']) == ('claude-fable-5-2', None)
+    assert tab.stale() is True
+
+    # 고른 모델은 패널을 다시 켜도 그 탭에 남는다
+    assert AgentTab('t', project, '', store, captures).state()['modelPick'] == 'opus'
+    tab.set_model('default')
+    assert tab.state()['modelPick'] is None
+    assert '--model' not in tab.argv()
 
 
 # 카드 글에 단 코멘트는 결정과 함께 남아 화면 상태의 sent 로 돌아간다. 답변 카드가 그 문단과 코멘트를 다시 보여 준다

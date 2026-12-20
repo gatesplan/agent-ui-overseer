@@ -8,12 +8,13 @@ REQUEST = {'type': 'control_request', 'request_id': 'overseer-models', 'request'
 # 대화를 시작하지 않는 헤드리스 실행. 세션 파일을 남기지 않고 MCP 서버를 띄우지 않는다
 ARGS = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
         '--no-session-persistence', '--strict-mcp-config']
-# 화면이 쓰는 칸. 나머지(effort 지원 등)는 버린다
+# 화면이 쓰는 글 칸. 이것과 에포트 단계(efforts) 말고는 버린다
 KEYS = ('value', 'resolvedModel', 'displayName', 'description')
 
 
 # Claude Code 에서 고를 수 있는 모델 목록을 CLI 에게서 받아 온다. /model 고르는 창과 같은 목록, 같은 순서다
 # value 는 /model 에 넘기는 값(opus 같은 별칭이나 claude-opus-4-8 같은 모델 ID), resolvedModel 은 그 값이 지금 가리키는 모델 ID
+# efforts 는 그 모델에서 고를 수 있는 에포트 단계(low, high 등). 고를 수 없는 모델은 빈 목록
 # 목록과 버전은 CLI 가 정한다. 새 모델이 나와도 여기를 고치지 않는다
 class ModelCatalog:
     # command: claude 실행 명령. env: 자식 환경(부모 Claude Code 세션 표식을 걷어 낸 것)
@@ -23,7 +24,7 @@ class ModelCatalog:
         self.timeout = timeout
 
     # {status, models, at, message}. status 는 ok, missing(claude 없음), error(그 밖, message 에 이유)
-    # models 는 [{value, resolvedModel, displayName, description}]
+    # models 는 [{value, resolvedModel, displayName, description, efforts}]
     def fetch(self) -> dict:
         at = datetime.now(timezone.utc).isoformat()
         exe = shutil.which(self.command[0])
@@ -61,7 +62,7 @@ class ModelCatalog:
                 return response
         return None
 
-    # 값과 이름이 있는 항목만 받은 순서대로. 가리키는 모델을 모르면 값 그대로 둔다
+    # 값과 이름이 있는 항목만 받은 순서대로. 가리키는 모델을 모르면 값 그대로 둔다. 에포트를 고를 수 없다고 하면 단계가 적혀 있어도 비운다
     @staticmethod
     def models(rows) -> list[dict]:
         out = []
@@ -71,5 +72,7 @@ class ModelCatalog:
             item = {k: row.get(k) if isinstance(row.get(k), str) else '' for k in KEYS}
             item['resolvedModel'] = item['resolvedModel'] or item['value']
             item['displayName'] = item['displayName'] or item['value']
+            levels = row.get('supportedEffortLevels')
+            item['efforts'] = [x for x in levels if isinstance(x, str) and x] if row.get('supportsEffort') and isinstance(levels, list) else []
             out.append(item)
         return out

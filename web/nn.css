@@ -1,0 +1,142 @@
+/* 신경망 패널. 색은 nn-blocks.js 가 넣는 변수를 쓴다: .nk-종류(블록의 색), .nt-테마(선, 연산 상자, 속의 색) */
+.nn-pick { position: relative; flex: none; }
+.nn-pick > button { display: flex; align-items: center; gap: 8px; max-width: 300px; height: 24px; padding: 0 9px; border: 1px solid var(--line-strong); background: none; color: var(--text); font: 600 12px var(--font-body); white-space: nowrap; }
+.nn-pick > button:hover { border-color: var(--accent); }
+.nn-pick > button small { font: 10.5px var(--font-mono); color: var(--muted); }
+.nn-pick > button em { font-style: normal; font-size: 9px; color: var(--muted); }
+.nn-list { position: absolute; left: 0; top: 28px; z-index: 30; width: 400px; max-height: 70vh; overflow: auto; padding: 4px 0; background: var(--panel); border: 1px solid var(--line-strong); border-top: 2px solid var(--accent); box-shadow: 0 12px 40px rgba(0, 0, 0, .55); }
+.nn-list[hidden] { display: none; }
+.nn-list button { display: grid; grid-template-columns: 1fr auto; gap: 1px 12px; width: 100%; padding: 7px 12px; border: 0; background: none; color: var(--text); text-align: left; }
+.nn-list button:hover { background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.nn-list button.on { box-shadow: inset 2px 0 0 var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.nn-list b { font: 600 13px var(--font-body); }
+.nn-list span { font: 11px var(--font-mono); color: var(--muted); align-self: center; }
+.nn-list small { grid-column: 1 / 3; font-size: 11.5px; color: var(--muted); }
+.nn-pane .bar-btn, .nn-pane .sp-zoom { flex: none; }
+
+.nn-vp { position: relative; flex: 1; min-height: 0; overflow: hidden; cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; background: #070b10; }
+.nn-vp.grabbing { cursor: grabbing; }
+.nn-vp > .empty { margin: 80px auto; line-height: 1.7; }
+.nn-guide { width: fit-content; max-width: 90%; margin: 14px auto 0; overflow-wrap: anywhere; font: 12px/1.9 var(--font-mono); text-align: left; }
+.nn-layer { position: absolute; left: 0; top: 0; transform-origin: 0 0; color: #e6edf3; font: 14px/20px var(--font-body); }
+.nn-layer * { box-sizing: border-box; }
+.nn-at { position: absolute; }
+.nn-at > div { width: 100%; }
+.nn-at.can, .nn-fh, .nn-ch { cursor: pointer; }
+.nn-at.can:hover > :first-child { filter: brightness(1.18); }
+
+/* 선과 숫자 */
+.nn-wires, .nn-in { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
+.nn-layer .ln { fill: none; stroke: var(--n-wire); stroke-width: 3; stroke-linejoin: round; stroke-linecap: round; }
+.nn-wires polygon, .nn-in polygon { fill: var(--n-wire); }
+.nn-layer .jt { fill: var(--n-dot); }
+.nn-w.hot { --n-wire: #e6edf3; }
+.nn-num { position: absolute; font: 600 12px/16px var(--font-mono); color: var(--n-num); white-space: nowrap; pointer-events: none; }
+.nn-cap { position: absolute; font: 11px/14px var(--font-mono); color: var(--n-mut); white-space: nowrap; }
+
+/* 가중치 층 */
+.nn-b { position: relative; height: 100%; white-space: nowrap; }
+.nn-hd { display: flex; align-items: center; gap: 12px; height: 40px; background: var(--hd); }
+.nn-hd > b, .nn-hd .tx b { font: 600 15px/19px var(--font-body); }
+.nn-hd .dm { margin-left: auto; padding-right: 12px; text-align: right; font: 600 12px/14px var(--font-mono); color: var(--dm); }
+.nn-ic { flex: none; width: 36px; background: var(--ic); color: var(--c); }
+.nn-hd .tx { flex: 1; min-width: 0; padding-right: 12px; }
+.nn-hd .tx > span { display: flex; gap: 20px; justify-content: space-between; align-items: baseline; }
+.nn-hd .tx em { font: 600 12px var(--font-mono); color: var(--dm); }
+.nn-hd .tx small { display: block; font: 12px/18px var(--font-mono); color: #8fa1b1; }
+.nn-chev { flex: none; width: 16px; height: 16px; margin: 0 12px 0 0; fill: none; stroke: var(--c); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.nn-hd.tag { padding-left: 14px; border-left: 3px solid var(--c); background: var(--tb); color: var(--tt); }
+.nn-hd.tag .nn-chev { margin-left: auto; }
+.nn-cells { display: flex; height: 36px; background: var(--cb); border-top: 1px solid var(--cl); }
+.nn-cells span { flex: none; padding-top: 4px; text-align: center; font: 11px/13px var(--font-body); color: #8fa1b1; }
+.nn-cells span + span { border-left: 1px solid var(--cl); }
+.nn-cells b { display: block; font: 600 12px/14px var(--font-mono); color: #e6edf3; }
+.nn-cells .df b { font-weight: 400; color: #8fa1b1; }
+
+/* 작은 블록, 연산, 입력과 출력 */
+.nn-tag { display: flex; align-items: center; justify-content: center; height: 100%; border-left: 3px solid var(--c); background: var(--tb); color: var(--tt); font: 600 13px var(--font-body); white-space: nowrap; }
+.nn-at > .nn-o { display: flex; align-items: center; justify-content: center; width: 30px; height: 30px; border-radius: 50%; border: 1.5px solid var(--n-ring); background: var(--n-op); font: 600 17px/1 var(--font-body); }
+.nn-op { display: flex; align-items: center; justify-content: center; gap: 8px; height: 32px; border: 1px solid var(--n-line); background: var(--n-op); font: 12px var(--font-mono); white-space: nowrap; }
+.nn-op b { font: 600 13px var(--font-mono); color: var(--n-bold); }
+.nn-op i { font-style: normal; color: var(--n-mut); }
+.nn-op.dash { border-style: dashed; }
+.nn-op.dash b { color: var(--n-mut); }
+.nn-op.sh { gap: 4px; }
+.nn-op.sh b { font-size: 12px; color: #e6edf3; }
+.nn-op.sh i { color: var(--n-num); }
+.nn-op.sh u { flex: none; width: 10px; height: 1.5px; background: var(--n-wire); }
+.nn-op.sh svg { flex: none; width: 16px; height: 8px; }
+.nn-op.sh path { stroke: var(--n-wire); stroke-width: 1.5; }
+.nn-op.sh polygon { fill: var(--n-wire); }
+.nn-io { display: flex; align-items: center; gap: 12px; height: 40px; padding-right: 12px; background: #bfe2f9; color: #04121d; white-space: nowrap; }
+.nn-io .nn-ic { background: #a5cbe4; color: #04121d; }
+.nn-io b { flex: 1; font: 600 15px var(--font-body); }
+.nn-io span { font: 600 12px var(--font-mono); color: #0b3a57; }
+.nn-j { display: flex; height: 30px; white-space: nowrap; background: var(--n-op); box-shadow: inset 0 0 0 1px var(--n-jb), inset 0 2px 0 0 var(--n-join); }
+.nn-j span { flex: none; display: flex; align-items: center; justify-content: center; gap: 6px; padding-top: 2px; font: 12px var(--font-mono); color: var(--n-mut); }
+.nn-j span + span:not(.tt) { border-left: 1px solid var(--n-jl); }
+.nn-j i { font-style: normal; }
+.nn-j b { font-weight: 600; color: var(--n-bold); }
+.nn-j .tt { background: var(--n-join); color: #04121d; font-weight: 600; }
+
+/* 묶음, 커스텀 모듈, 반복 */
+.nn-f { position: absolute; border: 1px solid var(--n-f1); border-top: 2px solid var(--n-f2); background: var(--n-fb); }
+.nn-layer .stack { box-shadow: 5px 5px 0 -1px var(--n-bg), 5px 5px 0 0 var(--n-s1), 10px 10px 0 -1px var(--n-bg), 10px 10px 0 0 var(--n-s2); }
+.nn-fh { position: absolute; display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 12px; white-space: nowrap; }
+.nn-fh:hover b { color: #e6edf3; }
+.nn-fh b { font: 600 13px var(--font-display); letter-spacing: .04em; color: var(--n-ft); }
+.nn-fh i, .nn-fh span { font: 12px var(--font-mono); color: var(--n-mut); }
+.nn-fh span { margin-left: auto; }
+.nn-fh span:has(+ .nn-n) { margin-right: 24px; }
+.nn-g { display: flex; align-items: center; gap: 10px; height: 100%; padding: 0 12px; background: #0f1a24; outline: 1px dashed rgba(143, 179, 207, .55); outline-offset: -1px; white-space: nowrap; }
+.nn-g svg { flex: none; width: 10px; height: 10px; fill: #8fb3cf; }
+.nn-g b { font: 600 15px var(--font-body); }
+.nn-g i, .nn-g span { font: 12px var(--font-mono); color: #8fa1b1; }
+.nn-g span { margin-left: auto; }
+.nn-layer .nn-n { position: absolute; right: -10px; top: -11px; z-index: 2; min-width: 36px; height: 20px; padding: 0 6px; border: 0; background: var(--n-acc); color: #04121d; font: 600 12px/20px var(--font-mono); text-align: center; white-space: nowrap; cursor: pointer; }
+.nn-layer .nn-n.off { background: #0f1a24; color: #8fa1b1; outline: 1px solid #2d4a61; }
+.nn-card { position: absolute; border: 1px solid var(--bd); background: var(--n-bg); }
+.nn-ch { position: absolute; padding: 1px 1px 0; white-space: nowrap; }
+.nn-ch:hover > :first-child, .nn-b.open > .nn-hd:hover { filter: brightness(1.18); }
+.nn-card hr, .nn-b.open > hr { position: absolute; bottom: 1px; width: 1px; margin: 0; border: 0; background: var(--cl); }
+
+/* 구조 노드 */
+.nn-net { position: absolute; left: 0; border: 1px solid var(--bd); background: var(--n-bg); box-shadow: 0 10px 28px -14px rgba(0, 0, 0, .8); }
+.nn-nh { display: flex; align-items: center; gap: 10px; height: 36px; background: var(--nh); border-bottom: 1px solid var(--nl); white-space: nowrap; }
+.nn-nh .nn-ic { background: var(--c); color: #1c0a12; }
+.nn-nh b { font: 600 17px var(--font-display); letter-spacing: .03em; }
+.nn-nh i { font: 12px var(--font-mono); color: #8fa1b1; }
+.nn-nh .pm { margin-left: auto; font: 12px var(--font-mono); color: #8fa1b1; }
+.nn-net .bd { display: flex; align-items: center; gap: 16px; height: 86px; padding: 0 16px; }
+.nn-net .pic { flex: none; overflow: visible; }
+.nn-net .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.nn-net .chips span { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 8px; border: 1px solid var(--n-line); background: var(--n-op); font: 12px var(--font-mono); color: var(--n-mut); white-space: nowrap; }
+.nn-net .chips b { font-weight: 600; color: #e6edf3; }
+.nn-port { position: absolute; transform: translateX(-50%); display: flex; align-items: center; height: 22px; padding: 0 10px; border: 1px solid var(--pb); background: #070b10; font: 600 12px var(--font-mono); color: var(--pt); white-space: nowrap; pointer-events: none; }
+.nn-card aside { position: absolute; top: 56px; width: 320px; }
+.nn-card h5, .nn-note h5 { margin: 0 0 4px; font: 600 15px/20px var(--font-display); letter-spacing: .04em; color: #e6edf3; }
+.nn-card h5.mt { margin-top: 20px; }
+.nn-card p, .nn-note p { margin: 0; font: 13px/20px var(--font-body); color: var(--n-body); }
+.nn-card .rf { margin-top: 14px; }
+.nn-card .rf div { display: flex; justify-content: space-between; width: 320px; white-space: nowrap; font: 600 12px/18px var(--font-mono); }
+.nn-card .rf em { font-style: normal; color: var(--c); }
+.nn-card .rf svg { display: block; margin: 5px 0 4px; }
+.nn-card .rf small { font: 11px/14px var(--font-mono); color: var(--n-mut); }
+.nn-card dl { display: grid; grid-template-columns: 96px 1fr; row-gap: 4px; margin: 4px 0 0; font: 12px/20px var(--font-mono); color: var(--n-mut); }
+.nn-card dd { margin: 0; font-weight: 600; color: #e6edf3; }
+
+/* 펼친 기본 블록 */
+.nn-at.opened { z-index: 1; }
+.nn-b.open { background: var(--n-bg); box-shadow: inset 0 0 0 1px var(--bd), 0 10px 28px -14px rgba(0, 0, 0, .8); }
+.nn-b.open > .nn-hd { position: relative; z-index: 1; cursor: pointer; }
+.nn-b.open > .nn-cells { border-bottom: 1px solid var(--cl); }
+.nn-pic { position: absolute; overflow: visible; }
+.nn-note { position: absolute; white-space: normal; }
+.nn-note .pm { margin-top: 8px; font: 12px/18px var(--font-mono); color: var(--n-mut); }
+.nn-note .pm b { font-weight: 600; color: #e6edf3; }
+
+.nn-tip { position: absolute; z-index: 20; max-width: 420px; padding: 8px 11px; pointer-events: none; font: 12px/1.5 var(--font-body); background: rgba(13, 20, 28, .97); border: 1px solid var(--line-strong); border-top: 2px solid var(--accent); box-shadow: 0 12px 40px rgba(0, 0, 0, .55); }
+.nn-tip[hidden] { display: none; }
+.nn-tip dl { display: grid; grid-template-columns: auto 1fr; gap: 0 10px; margin: 3px 0 0; }
+.nn-tip dt { color: var(--muted); }
+.nn-tip dd { margin: 0; font: 11.5px/18px var(--font-mono); word-break: break-all; }

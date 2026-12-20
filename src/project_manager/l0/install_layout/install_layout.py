@@ -34,6 +34,21 @@ class InstallLayout:
     def mcp_script(self) -> Path:
         return self.root / 'scripts' / 'overseer_mcp.py'
 
+    # 디렉터 세션에만 붙이는 디렉터 기록 MCP 서버
+    @property
+    def director_mcp_script(self) -> Path:
+        return self.root / 'scripts' / 'director_mcp.py'
+
+    # 탭들의 claude 터미널을 서버와 따로 열어 두는 보관 프로세스. 서버가 켜질 때 없으면 띄운다
+    @property
+    def pty_host_script(self) -> Path:
+        return self.root / 'scripts' / 'pty_host.py'
+
+    # 프로젝트 에이전트가 PyTorch 모델의 도면을 남길 때 쓰는 기록기. 패널은 실행하지 않고 자리만 알려 준다
+    @property
+    def nn_recorder(self) -> Path:
+        return self.root / 'scripts' / 'nn_record.py'
+
     # 이 컴퓨터의 패널 기록 폴더(탭, 캡처, 로그). 환경변수 OVERSEER_DATA, 없으면 ~/.overseer
     @staticmethod
     def data() -> Path:

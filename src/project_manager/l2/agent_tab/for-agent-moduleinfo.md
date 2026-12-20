@@ -4,7 +4,7 @@ sources:
 ---
 # agent_tab
 
-패널 탭 하나. claude 프로세스(PtySession), 훅 기록(CaptureLog), 프로젝트 세션 이력(ProjectJournal), 패널 저장소(PanelStore)를 묶고 화면에 줄 상태를 만든다.
+패널 탭 하나. claude 터미널(보관 프로세스에 맡긴 PtyTerminal), 훅 기록(CaptureLog), 프로젝트 세션 이력(ProjectJournal), 패널 저장소(PanelStore)를 묶고 화면에 줄 상태를 만든다.
 턴은 훅 기록이 바뀔 때마다 세션 파일에 쓴다(write_journal). 이 탭이 연 세션(파일 주인)만 쓴다.
 
 ## AgentTab
@@ -13,13 +13,14 @@ sources:
 id: str                      # 탭 ID. 자식 프로세스 환경변수 OVERSEER_TAB 으로 넘겨 훅 기록과 잇는다
 cwd: str
 claude_args: str             # claude 실행 인자. 탭을 만들 때 정해져 DB 에 남는다
-pty: PtySession | None       # 띄우기 전이나 복원 직후는 None
-listeners: list              # 터미널 창 출력 콜백. PTY 를 다시 띄워도 이 목록을 그대로 넘긴다
+pty: PtyTerminal | None      # 띄우기 전이나, 복원했는데 보관 프로세스에 떠 있는 세션이 없으면 None
+listeners: list              # 터미널 창 출력 콜백. 다시 띄우거나 다시 붙어도 이 목록을 그대로 넘긴다
+link: PtyLink | None         # 보관 프로세스 연결. 없으면 start 가 RuntimeError
 alive: bool
 starting: bool               # 띄운 뒤 이번 실행의 session_start 기록이 아직 없음. 시작 훅은 폴더 신뢰 같은 시작 확인 창이 닫혀야 불린다
 
 ### __init__
-__init__(tab_id: str, cwd: str, claude_args: str, store: PanelStore, captures_dir: Path, records: RecordStore | None = None, mcp: dict | None = None)
+__init__(tab_id: str, cwd: str, claude_args: str, store: PanelStore, captures_dir: Path, records: RecordStore | None = None, mcp: dict | None = None, link: PtyLink | None = None)
     mcp: 결정 아카이브 조회 MCP 서버 실행 명령 {command, args}. 있으면 start 가 탭별 설정 파일(data/mcp/<탭>.json)을 쓰고
     `--mcp-config <파일> --allowedTools mcp__overseer` 를 붙인다(읽기 전용이라 권한 확인 없이).
     훅 기록을 한 번 읽고 sync_records 를 한 번 한다. 프로세스는 start 로 띄운다.
@@ -27,8 +28,15 @@ __init__(tab_id: str, cwd: str, claude_args: str, store: PanelStore, captures_di
 ### Methods
 
 start(resume: bool = False, rows: int = 40, cols: int = 120) -> None
-    `cmd.exe /c claude <claude_args>` 를 띄운다. resume 이면 기록된 마지막 세션으로 `--resume <session_id>`.
+    보관 프로세스에 `cmd.exe /c claude <claude_args>` 를 띄운다. resume 이면 기록된 마지막 세션으로 `--resume <session_id>`.
     환경은 child_env 로 만든다. 띄우기 전 훅 기록 길이를 적어 두고 starting 판단에 쓴다.
+    서버 메모리에만 있으면 서버를 다시 띄울 때 사라지는 상태(start_seq, applied, ack_seq)를 세션과 함께 보관 프로세스에 맡긴다.
+
+attach() -> bool
+    서버를 다시 띄운 뒤 TabManager.restore 가 부른다. 보관 프로세스에 이 탭 ID 로 떠 있는 세션이 있으면 다시 붙고 맡긴 상태를 돌려받는다.
+
+request_relaunch() -> bool
+    쉴 때 이어서 다시 띄우라고 표시한다(stale 이 True 가 된다). 떠 있지 않으면 False. restart_server.ps1 -Tabs 가 부른다.
 
 child_env(environ: dict[str, str], tab_id: str, project: str | None = None) -> dict[str, str]    # staticmethod
     자식 claude 에 줄 환경. environ 은 고치지 않는다.
@@ -41,16 +49,16 @@ poll() -> bool
 
 async send(message: str, decisions: list[tuple[str, str, str]], comments: dict[str, list[dict]] | None = None) -> None
     raise RuntimeError    # 프로세스가 꺼져 있거나 시작 중(starting)일 때
-    결정(과 takeovers)을 저장하고 메시지를 붙여넣은 뒤 SUBMIT_DELAY 뒤에 Enter 를 친다.
+    결정(과 takeovers)을 저장하고 보관 프로세스에 붙여넣기와 Enter 를 한 요청으로 보낸다(PtyTerminal.submit).
     comments: {사안 ID: [카드 글의 한 부분에 단 코멘트]}. 결정과 함께 세션 이력에 남기고 state() 의 sent 로 돌아간다.
 
 async clear(decisions: list[tuple[str, str, str]], comments: dict[str, list[dict]] | None = None) -> list[str]
     raise RuntimeError    # 프로세스가 꺼져 있거나 시작 중(starting)이거나 에이전트가 작업 중일 때
     결정 저장 후 /clear. 결정(과 takeovers)을 메시지 없이 세션 이력에 쓰고(에이전트에게 보내지 않음) sync_records 한다.
-    결정도 보낸 결정도 없는 사안은 hold 로 남긴다. 그다음 `/clear` 를 치고 SUBMIT_DELAY 뒤에 Enter. 보류로 넘긴 사안 ID 반환.
+    결정도 보낸 결정도 없는 사안은 hold 로 남긴다. 그다음 `/clear` 와 Enter 를 한 요청으로 보낸다. 보류로 넘긴 사안 ID 반환.
 
 close() -> None
-    결정을 기다리던 권한 훅이 있으면 terminal 로 풀어 준다.
+    결정을 기다리던 권한 훅이 있으면 terminal 로 풀어 준다. 보관 프로세스의 세션을 끝낸다.
 
 sync_records() -> list[dict]
     보낸 결정 중 승인(approve) 또는 답변(answer)한 보존 사안([D], [W])을 결정 아카이브로 옮긴다. 결정 의견은 note 로.

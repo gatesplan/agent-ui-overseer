@@ -4,6 +4,7 @@ from pathlib import Path
 
 from loguru import logger
 
+from ...l0.director_record import DirectorRecord
 from ...l0.permission_gate import PermissionGate
 from ...l0.project_journal import ProjectJournal
 from ...l0.project_key import ProjectKey
@@ -20,12 +21,14 @@ INPUT_PREVIEW = 2000
 class CaptureHook:
     # gate: 권한 요청을 패널 화면에 넘겨 결정을 받는다. 없으면 권한 요청은 그대로 터미널 확인 창으로 간다
     # records: 프로젝트 결정 아카이브. 있으면 SessionStart 에 그 프로젝트의 유효한 기록 목록을 함께 넣는다
+    # director: 디렉터 기록. 있으면 디렉터 폴더에서 띄운 세션의 SessionStart 에 디렉터의 목표와 기억을 함께 넣는다
     def __init__(self, store_dir: str | Path, protocol_path: str | Path | None = None, gate: PermissionGate | None = None,
-                 records: RecordStore | None = None):
+                 records: RecordStore | None = None, director: DirectorRecord | None = None):
         self.store_dir = Path(store_dir)
         self.protocol_path = Path(protocol_path) if protocol_path else None
         self.gate = gate
         self.records = records
+        self.director = director
         self.splitter = ItemSplitter()
 
     # project: 탭의 프로젝트 폴더(패널이 OVERSEER_PROJECT 로 넘긴다). 없으면 훅 입력의 cwd
@@ -44,7 +47,7 @@ class CaptureHook:
                                   'session': self._session(cwd, tab_id, session_id, source),
                                   'transcript_rows': self._rows(hook_input.get('transcript_path')),
                                   'records_seen': self._records_last(cwd)})
-            return '\n\n'.join(p for p in (self._protocol(), self._briefing(cwd)) if p)
+            return self._context(cwd)
         if event == 'UserPromptSubmit':
             if not self._started(tab_id, session_id):
                 # 시작 훅이 실패해 규약을 못 받은 세션. 이번 입력에 규약과 기록 목록을 넣고 시작 기록을 남긴다
@@ -53,7 +56,7 @@ class CaptureHook:
                                       'session': self._session(cwd, tab_id, session_id, 'recovered'), 'records_seen': seen})
                 self._append(tab_id, {**base, 'event': 'prompt', 'prompt': hook_input.get('prompt') or '', 'records_seen': seen})
                 logger.info(f"세션 시작 기록이 없어 규약을 입력과 함께 넣는다: tab={tab_id}, session={session_id}")
-                return '\n\n'.join(p for p in (self._protocol(), self._briefing(cwd)) if p)
+                return self._context(cwd)
             notice, seen = self._notice(cwd, tab_id, session_id)
             self._append(tab_id, {**base, 'event': 'prompt', 'prompt': hook_input.get('prompt') or '', 'records_seen': seen})
             return notice
@@ -268,6 +271,20 @@ class CaptureHook:
         if reader:
             return reader.last_turn_text(), 'transcript'
         return '', 'none'
+
+    # 세션을 시작할 때 넣는 글: 규약, 프로젝트의 결정 기록과 용어, 디렉터 폴더면 디렉터의 목표와 기억
+    def _context(self, cwd: str | None) -> str:
+        return '\n\n'.join(p for p in (self._protocol(), self._briefing(cwd), self._director(cwd)) if p)
+
+    # 디렉터의 목표와 기억. 경험은 넣지 않는다(디렉터가 도구로 찾는다). 읽지 못해도 규약 주입은 막지 않는다
+    def _director(self, cwd: str | None) -> str:
+        if not self.director or not cwd or ProjectKey.of(cwd) != ProjectKey.of(str(self.director.folder)):
+            return ''
+        try:
+            return self.director.briefing()
+        except Exception:
+            logger.exception("디렉터 기록 읽기 실패")
+            return ''
 
     # 이 프로젝트의 유효한 결정 기록과 용어. 읽지 못해도 규약 주입은 막지 않는다
     def _briefing(self, cwd: str | None) -> str:

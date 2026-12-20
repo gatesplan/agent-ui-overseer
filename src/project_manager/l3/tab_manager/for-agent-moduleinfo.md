@@ -4,7 +4,7 @@ sources:
 ---
 # tab_manager
 
-열린 탭 목록. 새 탭 띄우기, 패널 재시작 때 닫지 않은 탭 복원, 이어서 띄우기, 닫기.
+열린 탭 목록. 새 탭 띄우기, 패널 재시작 때 닫지 않은 탭 복원과 보관 프로세스에 떠 있는 세션에 다시 붙기, 이어서 띄우기, 닫기.
 한 프로젝트 폴더에는 탭을 하나만 연다. 같은 코드와 같은 세션 이력(`.overseer/`)을 두 에이전트가 함께 고치지 않게 하려는 것.
 
 ## TabManager
@@ -13,13 +13,14 @@ sources:
 tabs: dict[str, AgentTab]
 
 ### __init__
-__init__(store: PanelStore, captures_dir: Path, claude_args: str = '', records: RecordStore | None = None, mcp: dict | None = None)
+__init__(store: PanelStore, captures_dir: Path, claude_args: str = '', records: RecordStore | None = None, mcp: dict | None = None, makers: dict | None = None, link: PtyLink | None = None)
     claude_args 는 새로 여는 탭에 쓴다. 복원한 탭은 DB 에 남은 자기 인자를 쓴다.
 
 ### Methods
 
-restore() -> None
-    닫지 않은 탭을 꺼진 상태로 되살린다. 프로세스는 띄우지 않는다.
+restore() -> list[str]
+    닫지 않은 탭을 되살린다. 보관 프로세스에 떠 있는 세션이 있는 탭은 다시 붙는다(AgentTab.attach). 다시 붙은 탭 ID 를 돌려준다.
+    나머지 탭은 꺼진 상태다. 프로세스는 띄우지 않는다. 보관 프로세스가 없으면 띄우고, 붙지 못하면 모두 꺼진 상태로 둔다.
 open(cwd: str, rows: int = 40, cols: int = 120, skip_permissions: bool = False) -> AgentTab
     raise ValueError    # 폴더가 없을 때
     skip_permissions 면 서버 기본 인자 뒤에 --dangerously-skip-permissions 를 붙인다. 탭 인자로 DB 에 남아 이어서 띄울 때도 쓴다.
@@ -35,5 +36,3 @@ get(tab_id: str) -> AgentTab
     raise KeyError
 poll() -> list[AgentTab]
     상태가 바뀐 탭.
-shutdown() -> None
-    서버가 끝날 때 모든 프로세스를 끝낸다. 탭은 닫지 않아 다음에 복원된다.

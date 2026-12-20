@@ -17,7 +17,7 @@ from ...l0.project_journal import ProjectJournal
 from ...l0.project_key import ProjectKey
 from ...l0.record_store import RecordStore
 from ...l0.turn_builder import TurnBuilder
-from ...l1.pty_session import PtySession
+from ...l1.pty_link import PtyLink, PtyTerminal
 
 # 부모가 Claude Code 세션이면 물려받는 표식들. 남아 있으면 자식 세션이 하위 세션으로 떠서 대화 기록 저장이 꺼진다
 SESSION_MARKERS = (
@@ -25,8 +25,6 @@ SESSION_MARKERS = (
     'CLAUDE_CODE_MESSAGING_SOCKET', 'CLAUDE_CODE_MESSAGING_TOKEN', 'CLAUDE_CODE_SESSION_ATTENDED',
     'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_EXECPATH', 'AI_AGENT',
 )
-# 붙여넣은 뒤 Enter 까지 기다리는 시간. 바로 치면 붙여넣기 처리 전에 제출될 수 있다
-SUBMIT_DELAY = 0.3
 # uv run 이 붙이는 변수. PATH 맨 앞의 가상환경 경로는 child_env 가 따로 뺀다
 UV_RUN_VARS = ('VIRTUAL_ENV', 'UV', 'UV_RUN_RECURSION_DEPTH', '_')
 # 패널이 탭 세션에 넣는 표식. 서버가 패널 탭 안에서 다시 띄워졌으면 그 탭의 값을 물려받는다
@@ -42,7 +40,7 @@ KEEP_ACTIONS = ('approve', 'answer')
 # 모듈 패널에서 보낸 책임 수정, 새 책임 카드 줄. 책임이 바뀐 모듈을 사용자가 요청한 것인지 가린다
 RESP_LINE = re.compile(r'^\[책임 수정\] (\S+): (.*)$', re.M)
 CARD_LINE = re.compile(r'^\[새 책임 카드\] (?:([^:\n]+): )?(.*?)(?: → .*)?$', re.M)
-# /model 에 넘길 수 있는 값. 별칭(opus)이나 모델 ID(claude-opus-4-8, sonnet[1m]). 터미널에 그대로 치므로 다른 글자는 받지 않는다
+# --model 에 넘길 수 있는 값. 별칭(opus)이나 모델 ID(claude-opus-4-8, sonnet[1m]). 실행 인자로 그대로 넘기므로 다른 글자는 받지 않는다
 MODEL_VALUE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._\[\]-]{0,63}$')
 
 
@@ -50,9 +48,11 @@ MODEL_VALUE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._\[\]-]{0,63}$')
 # 사안과 결정은 프로젝트 `.overseer/` 의 세션 파일에 쓰고, 보낸 메시지와 초안은 패널 저장소에 둔다
 class AgentTab:
     # records: 프로젝트 결정 아카이브. 승인된 보존 사안을 옮긴다. 없으면 옮기지 않는다
+    # link: 보관 프로세스 연결. claude 터미널은 그 프로세스에 맡겨 서버를 다시 띄워도 끊기지 않는다. 없으면 띄우지 못한다
     def __init__(self, tab_id: str, cwd: str, claude_args: str, store: PanelStore, captures_dir: Path,
-                 records: RecordStore | None = None, mcp: dict | None = None):
+                 records: RecordStore | None = None, mcp: dict | None = None, link: PtyLink | None = None):
         self.id = tab_id
+        self.link = link
         # 결정 아카이브 조회 MCP 서버 실행 명령 {command, args}. 있으면 claude 에 --mcp-config 로 붙인다
         self.mcp = mcp
         self.data_dir = captures_dir.parent
@@ -61,8 +61,8 @@ class AgentTab:
         self.store = store
         self.log = CaptureLog(captures_dir / f'{tab_id}.jsonl')
         self.builder = TurnBuilder()
-        self.pty: PtySession | None = None
-        # 터미널 창이 붙어 듣는 출력. 다시 띄워 PTY 가 바뀌어도 그대로 이어 붙인다
+        self.pty: PtyTerminal | None = None
+        # 터미널 창이 붙어 듣는 출력. 다시 띄워 터미널이 바뀌어도 그대로 이어 붙인다
         self.listeners: list = []
         self._sending = False
         self._was_alive = False
@@ -76,8 +76,12 @@ class AgentTab:
         self._journaled = 0
         # 마지막 탭 알림에 실은 턴 수. 다음 알림은 그 마지막 턴부터 싣는다
         self._announced = 0
-        # 패널에서 고른 모델 {value, answers: 고를 때의 응답 수}. 그 뒤 응답이 오면 응답한 모델을 믿는다
-        self._model_pick: dict | None = None
+        # 패널에서 고른 모델(--model 값). 없으면 사용자 전역 기본 모델로 뜬다. 패널을 다시 켜도 그 탭에 남는다
+        self.model = store.tab_model(tab_id)
+        # 지금 세션을 띄울 때 넘긴 설정 {model, effort}. 띄우기 전(복원 직후)에는 None
+        self._applied: dict | None = None
+        # 쉴 때 이어서 다시 띄우라는 요청. 패널 도구처럼 세션을 새로 띄워야 바뀌는 것을 고쳤을 때(restart_server.ps1 -Tabs)
+        self._relaunch = False
         self.gate = PermissionGate(captures_dir.parent / 'permissions', None)
         self.records = records
         self.project = ProjectKey.of(cwd)
@@ -87,23 +91,46 @@ class AgentTab:
         self.write_journal()
         self.sync_records()
 
+    # 보관 프로세스에 세션을 띄운다. 띄우지 못하면 RuntimeError
     def start(self, resume: bool = False, rows: int = 40, cols: int = 120) -> None:
-        env = self.child_env(dict(os.environ), self.id, self.cwd)
-        self.pty = PtySession(self.argv(resume), self.cwd, env, rows, cols)
-        self.pty.listeners = self.listeners
+        if not self.link:
+            raise RuntimeError('보관 프로세스 연결이 없어 띄우지 못한다')
+        env = self.launch_env(dict(os.environ))
+        argv = self.argv(resume)
         self.log.poll()
         self._start_seq = len(self.log.events)
-        self.pty.start()
+        self._relaunch = False
+        self.pty = self.link.spawn(self.id, argv, self.cwd, env, rows, cols, self._kept(), self.listeners)
         self._was_alive = True
+
+    # 서버를 다시 띄운 뒤: 보관 프로세스에 이 탭의 세션이 떠 있으면 다시 붙고 맡겨 둔 상태를 돌려받는다. 붙었으면 True
+    def attach(self) -> bool:
+        if not self.link or self.alive:
+            return self.alive
+        term = self.link.attach(self.id, self.listeners)
+        if not term:
+            return False
+        self.pty = term
+        self._start_seq = term.meta.get('start_seq')
+        self._applied = term.meta.get('applied')
+        self._ack_seq = term.meta.get('ack_seq', -1)
+        self._was_alive = True
+        logger.info(f"떠 있던 세션에 다시 붙었다: tab={self.id}")
+        return True
+
+    # 보관 프로세스에 세션과 함께 맡기는 상태. 서버 메모리에만 두면 서버를 다시 띄울 때 사라진다
+    def _kept(self) -> dict:
+        return {'start_seq': self._start_seq, 'applied': self._applied, 'ack_seq': self._ack_seq}
 
     # 탭을 띄울 명령. 프로젝트에 실행 환경 한 줄이 있으면 그 줄을 먼저 실행하는 배치 파일로 띄운다
     def argv(self, resume: bool = False) -> list[str]:
-        claude = ['claude', *shlex.split(self.claude_args)]
-        if self.mcp:
-            # 읽기 전용 도구라 권한 확인 없이 쓰게 한다
-            claude += ['--mcp-config', str(self._mcp_config()), '--allowedTools', f'mcp__{MCP_NAME}']
+        claude = ['claude', *shlex.split(self.claude_args), *self._launch_args()]
+        servers = self._mcp_servers()
+        if servers:
+            # 붙인 도구는 권한 확인 없이 쓰게 한다. 패널 도구는 기록을 읽고 스펙만 고친다
+            claude += ['--mcp-config', str(self._mcp_config(servers)), '--allowedTools', *(f'mcp__{name}' for name in servers)]
         session_id = self._build()['session_id']
-        if resume and session_id:
+        if resume and session_id and self._has_conversation(session_id):
             claude += ['--resume', session_id]
         launch = self.launch.command()
         if not launch:
@@ -132,14 +159,36 @@ class AgentTab:
         self.launch.save(command)
         logger.info(f"실행 환경: tab={self.id}, command={self.launch.command()!r}")
 
-    # 탭마다 MCP 설정 파일을 쓴다. 조회할 프로젝트와 기록 폴더를 서버 환경으로 넘긴다
-    def _mcp_config(self) -> Path:
+    # 이어서 띄울 대화가 있는 세션인가. 첫 입력 전이나 /clear 직후의 세션은 대화가 없어 CLI 가 찾지 못하고 꺼진다
+    # 입력이나 응답 기록, 또는 대화가 있는 채로 시작한 기록(transcript_rows)이 있으면 대화가 있다
+    def _has_conversation(self, session_id: str) -> bool:
+        return any(e.get('session_id') == session_id and (e.get('event') in ('prompt', 'turn') or (e.get('transcript_rows') or 0) > 0)
+                   for e in self.log.events)
+
+    # claude 에 덧붙일 실행 인자: 띄울 설정의 모델과 에포트. 넘긴 설정을 남겨 바뀌었는지 가린다(stale)
+    def _launch_args(self) -> list[str]:
+        want = self._want()
+        self._applied = want
+        args = ['--model', want['model']] if want['model'] != 'default' else []
+        return args + (['--effort', want['effort']] if want['effort'] else [])
+
+    # 붙일 MCP 서버 {이름: 설정}. 패널 도구 서버에는 조회할 프로젝트와 기록 폴더를 서버 환경으로 넘긴다
+    def _mcp_servers(self) -> dict[str, dict]:
+        if not self.mcp:
+            return {}
+        return {MCP_NAME: {'type': 'stdio', 'command': self.mcp['command'], 'args': list(self.mcp.get('args', [])),
+                           'env': {'OVERSEER_DATA': str(self.data_dir), 'OVERSEER_PROJECT': self.cwd}}}
+
+    # 탭마다 MCP 설정 파일을 쓴다
+    def _mcp_config(self, servers: dict[str, dict]) -> Path:
         path = self.data_dir / 'mcp' / f'{self.id}.json'
         path.parent.mkdir(parents=True, exist_ok=True)
-        server = {'type': 'stdio', 'command': self.mcp['command'], 'args': list(self.mcp.get('args', [])),
-                  'env': {'OVERSEER_DATA': str(self.data_dir), 'OVERSEER_PROJECT': self.cwd}}
-        path.write_text(json.dumps({'mcpServers': {MCP_NAME: server}}, ensure_ascii=False, indent=2), encoding='utf-8')
+        path.write_text(json.dumps({'mcpServers': servers}, ensure_ascii=False, indent=2), encoding='utf-8')
         return path
+
+    # 이 탭의 claude 를 띄울 환경
+    def launch_env(self, environ: dict[str, str]) -> dict[str, str]:
+        return self.child_env(environ, self.id, self.cwd)
 
     # 자식 claude 에 줄 환경. 서버가 물려받은 것 중 자식 세션을 바꿔 놓는 것을 걷어 낸다
     # - 부모 Claude Code 세션 표식
@@ -207,9 +256,11 @@ class AgentTab:
         self.sync_records()
         logger.info(f"전송: tab={self.id}, decisions={len(decisions)}, len={len(message)}")
         self._sending = True
-        self.pty.paste(message)
-        await asyncio.sleep(SUBMIT_DELAY)
-        self.pty.write('\r')
+        try:
+            await asyncio.to_thread(self.pty.submit, message, True)
+        except RuntimeError:
+            self._sending = False
+            raise
 
     # 결정 저장 후 /clear: 고른 처리를 패널에만 저장하고 맥락을 지운다. 곧 지울 맥락이라 에이전트에게는 보내지 않는다
     # 아직 처리하지 않은 사안은 보류로 남겨 보류함에서 꺼낼 수 있게 한다. 보류로 넘긴 사안 ID 를 돌려준다
@@ -227,27 +278,43 @@ class AgentTab:
         self.journal.add_decisions(decisions + self.takeovers(decisions) + [(i, 'hold', '') for i in holds], comments=comments)
         self.sync_records()
         logger.info(f"clear: tab={self.id}, decisions={len(decisions)}, held={holds}")
-        self.pty.write('/clear')
-        await asyncio.sleep(SUBMIT_DELAY)
-        self.pty.write('\r')
+        await asyncio.to_thread(self.pty.submit, '/clear', False)
         return holds
 
-    # 모델 교체: 터미널에 `/model <값>` 을 친다. 값을 받으면 CLI 는 고르는 창 없이 바로 바꾼다. 대화에는 남지 않는다
-    # 작업 중에 치면 응답 중인 입력칸에 섞이므로 /clear 처럼 쉬고 있을 때만 받는다
-    async def set_model(self, value: str) -> None:
+    # 모델 교체: 고른 모델을 이 탭에 남긴다. 'default' 는 고른 것을 지운다(전역 기본 모델로 뜬다)
+    # 터미널에 /model 을 치지 않는다. /model 은 사용자 전역 설정의 새 세션 기본 모델까지 바꾸고, 대화 중에는 확인 창을 띄운다
+    # 떠 있는 세션은 쉴 때 서버가 이어서 다시 띄워 바꾼다(stale)
+    def set_model(self, value: str) -> None:
         if not MODEL_VALUE.match(value):
             raise ValueError(f'모델 값이 아니다: {value!r}')
-        if not self.alive:
-            raise RuntimeError('세션이 떠 있지 않다')
-        if self.starting:
-            raise RuntimeError('세션이 시작 중이다. 시작 확인 창은 터미널에서 처리한다')
-        if self._build()['pending'] is not None or self._sending:
-            raise RuntimeError('에이전트가 작업 중이다')
+        self.model = None if value == 'default' else value
+        self.store.set_tab_model(self.id, self.model)
         logger.info(f"모델 교체: tab={self.id}, value={value}")
-        self._model_pick = {'value': value, 'answers': self.answers}
-        self.pty.write(f'/model {value}')
-        await asyncio.sleep(SUBMIT_DELAY)
-        self.pty.write('\r')
+
+    # 띄울 설정 {model, effort}. model 'default' 와 effort '' 는 고르지 않은 것이라 실행 인자로 넘기지 않는다
+    def _want(self) -> dict:
+        return {'model': self.model or 'default', 'effort': ''}
+
+    # 떠 있는 세션이 지금 띄울 설정과 다르게 떴거나 다시 띄우라는 요청을 받았고, 쉬고 있어 다시 띄워도 된다
+    # 시작 중이거나 작업 중이거나 사용자 확인을 기다리면 False
+    def stale(self) -> bool:
+        changed = self._relaunch or (self._applied is not None and self._want() != self._applied)
+        return changed and self._idle()
+
+    # 쉴 때 이어서 다시 띄우라고 표시한다. 떠 있지 않으면 False
+    def request_relaunch(self) -> bool:
+        if not self.alive:
+            return False
+        self._relaunch = True
+        logger.info(f"쉴 때 다시 띄우기 요청: tab={self.id}")
+        return True
+
+    def _idle(self) -> bool:
+        if not self.alive or self.starting or self._sending:
+            return False
+        built = self._build()
+        attention = built['attention'] and built['attention']['seq'] > self._ack_seq
+        return built['pending'] is None and not built['permission'] and not attention
 
     # 마지막 응답의 모델 ID. 응답이 없으면 None
     @staticmethod
@@ -374,6 +441,8 @@ class AgentTab:
         if not attention or attention['seq'] <= self._ack_seq:
             return False
         self._ack_seq = len(self.log.events) - 1
+        if self.pty:
+            self.pty.set_meta(ack_seq=self._ack_seq)
         return True
 
     # 탭 알림에 실을 상태. 지난 알림의 마지막 턴부터만 싣는다(turnsFrom 번째부터, 그 앞 턴 ID 는 turnsBefore)
@@ -403,9 +472,9 @@ class AgentTab:
             'launch': self.launch.command(),
             'status': self._status(built, running, permission or attention), 'alive': self.alive, 'starting': self.starting,
             'running': running,
-            # 모델 교체 단추: 마지막 응답의 모델 ID, 그 뒤 패널에서 고른 /model 값(다음 응답이 오면 None)
+            # 모델 교체 단추: 마지막 응답의 모델 ID, 패널에서 이 탭에 고른 모델(없으면 None)
             'model': self._last_model(built),
-            'modelPick': pick['value'] if (pick := self._model_pick) and pick['answers'] == self.answers else None,
+            'modelPick': self.model,
             'permission': permission, 'attention': attention,
             # 이 프로젝트의 결정 기록과 용어. 대체된 것도 넣는다(카드의 대체 대상 표시)
             'records': self.records.records_in_scope(self.project) if self.records else [],

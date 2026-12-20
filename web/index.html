@@ -10,11 +10,12 @@
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable.min.css">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@xterm/xterm@6.0.0/css/xterm.css">
 <link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="nn.css">
 <link rel="stylesheet" href="themes/future-industry.css">
 </head>
 <body>
 <header class="topbar">
-  <div class="brand"><span class="brand-mark"></span>OVERSEER <span class="mock-tag">MOCK</span></div>
+  <button class="brand" id="brand" type="button" title="오버시어 페이지"><span class="brand-mark"></span><span class="brand-name">OVERSEER</span> <span class="mock-tag">MOCK</span></button>
   <nav class="tabs" id="tabs"></nav>
   <div class="views" role="tablist">
     <button id="toggle-term" title="원문 터미널 패널">터미널</button>
@@ -35,6 +36,9 @@
     <pre class="term-body" id="term-body"></pre>
   </aside>
 </main>
+
+<!-- 오버시어 페이지: 헤더의 OVERSEER 라벨을 누르면 탭 화면 대신 열린다. 탭을 누르면 탭 화면으로 돌아간다 -->
+<main class="ov-page" id="ov-page" hidden></main>
 
 
 
@@ -66,6 +70,12 @@
 <script src="module-panel.js"></script>
 <script src="mock-spec.js"></script>
 <script src="spec-panel.js"></script>
+<script src="mock-nn.js"></script>
+<script src="nn-blocks.js"></script>
+<script src="nn-layout.js"></script>
+<script src="nn-panel.js"></script>
+<script src="mock-overseer.js"></script>
+<script src="overseer-page.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

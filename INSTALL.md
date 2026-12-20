@@ -56,8 +56,19 @@ overseer          # 저장소에서는 uv run overseer
 
 - Overseer 가 띄우는 claude 세션은 서버를 띄운 셸의 환경(PATH, conda 등)을 물려받는다. 사용자가 평소 claude 를 쓰는 셸에서 띄운다
 - 프로젝트마다 다른 환경이 필요하면 실행 환경 한 줄(예: `conda activate py314`)을 정한다. 탭을 열 때 claude 보다 먼저 실행된다. 새 세션 창이나 터미널 머리줄의 `환경` 단추에서 정하고, 프로젝트의 `.overseer/launch.json` 에 남는다
-- 서버를 끄면 그 서버가 띄운 claude 세션도 끝난다. 다시 켜면 탭이 "세션 꺼짐" 으로 돌아오고 `이어서 띄우기` 로 `--resume` 한다
-- 다시 띄우기: `pwsh scripts/restart_server.ps1`. 모든 탭이 5초 동안 이어서 쉴 때까지 기다렸다가(`-Quiet <초>`) 서버를 다시 띄우고 떠 있던 탭을 `이어서 띄우기` 한다. 서버와 무관한 프로세스에서 돌아 패널 탭 안의 에이전트가 불러도 된다. 작업 스케줄러에 `Overseer` 작업이 있으면 그것으로 띄우고, 없으면 `uv run overseer` 를 창 없이 띄운다. 진행은 `~/.overseer/logs/restart.log`, 멈추지 않고 점검만 할 때는 `-DryRun`
+- 탭의 claude 세션은 보관 프로세스(탭들의 터미널을 서버와 따로 열어 두는 작은 프로세스)에서 돈다. 서버가 켜질 때 없으면 띄우고, 서버를 꺼도 남는다. 서버를 다시 켜면 탭이 떠 있던 세션에 다시 붙는다
+  - 보관 프로세스까지 꺼지면(컴퓨터를 다시 켰을 때 등) 탭이 "세션 꺼짐" 으로 돌아오고 `이어서 띄우기` 로 `--resume` 한다
+  - 연결 정보는 `~/.overseer/pty_host.json`, 로그는 `~/.overseer/logs/pty_host.log`
+- 다시 띄우기: `pwsh scripts/restart_server.ps1`. 서버와 무관한 프로세스에서 돌아 패널 탭 안의 에이전트가 불러도 된다. 작업 스케줄러에 `Overseer` 작업이 있으면 그것으로 띄우고, 없으면 `uv run overseer` 를 창 없이 띄운다. 진행은 `~/.overseer/logs/restart.log`, 멈추지 않고 점검만 할 때는 `-DryRun`
+
+  | 옵션 | 다시 띄우는 것 | 쓸 때 |
+  |---|---|---|
+  | (없음) | 서버만. 기다리지 않고, 일하던 탭도 끊기지 않는다 | 서버 코드를 고쳤을 때 |
+  | `-Tabs` | 서버, 그리고 탭마다 쉴 때 하나씩 이어서 다시 띄운다 | 패널 도구(MCP)나 세션 시작 때 넣는 규약을 고쳤을 때 |
+  | `-Full` | 서버와 보관 프로세스. 모든 탭이 5초 동안 이어서 쉴 때까지 기다리고(`-Quiet <초>`), 떠 있던 탭을 이어서 띄운다 | 보관 프로세스 쪽 코드(`l2/pty_host`, `l1/pty_session`, `l0/pty_wire`), pywinpty, 파이썬 판을 바꿨을 때 |
+
+  - 화면 파일(`web/`)은 새로고침, 훅은 다음 사건부터 바로 바뀌어 다시 띄우지 않아도 된다
+  - 지금 떠 있는 서버가 보관 프로세스를 쓰지 않는 예전 판이면 옵션과 상관없이 `-Full` 로 한다
 - 프로젝트 기록(사안, 결정, 보존 기록, 책임 이력)은 각 프로젝트의 `.overseer/` 에 쌓인다. 폴더 안 `.gitignore` 로 git 에서 스스로 빠진다
 - 이 컴퓨터의 패널 상태는 `~/.overseer/` 에 쌓인다(훅 기록 JSONL, `overseer.db`, 로그). 예전 판처럼 저장소의 `data/` 에 있으면 `pwsh scripts/restart_server.ps1 -WhileStopped scripts/move_data_home.py` 로 옮긴다
 
@@ -69,7 +80,7 @@ overseer          # 저장소에서는 uv run overseer
 - 그 밖에 터미널에서 응답해야 하는 확인은 `터미널 확인 필요` 띠가 뜬다. 터미널 창에서 응답하면 사라진다
 - 시작 확인 창(폴더 신뢰 등)은 터미널 창에서 한다. 새 탭은 터미널 창을 펼친 채 뜨고, 정상으로 시작하면 접힌다. 첫 입력은 패널의 지시 칸에서 해도 된다
 - 응답이 사안 카드로 나오면 카드마다 처리(숫자키)와 의견을 고르고 Ctrl+Shift+Enter 로 보낸다. 카드 입력칸에서 Ctrl+Enter 는 다음 카드로
-- Overseer 자신을 Overseer 안에서 고칠 때는 서버 코드를 고친 뒤 `scripts/restart_server.ps1` 로 다시 띄운다. 그 세션도 잠깐 끊겼다가 이어서 뜬다
+- Overseer 자신을 Overseer 안에서 고칠 때는 서버 코드를 고친 뒤 `scripts/restart_server.ps1` 로 다시 띄운다. 화면과 터미널 창만 잠깐 끊겼다가 다시 붙고, 그 세션은 하던 일을 이어 간다
 
 ## 4. 문제 해결
 

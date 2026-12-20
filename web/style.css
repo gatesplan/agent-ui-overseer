@@ -71,7 +71,9 @@ code { font-family: var(--font-mono); font-size: .9em; padding: 0 4px; backgroun
   background: var(--panel); border-bottom: 1px solid var(--line);
   position: relative; z-index: 2;
 }
-.brand { display: flex; align-items: center; gap: 10px; white-space: nowrap; font-family: var(--font-brand); font-weight: 700; letter-spacing: .08em; }
+/* OVERSEER 라벨은 오버시어 페이지로 가는 단추다. 열려 있으면 탭처럼 밑줄을 긋는다 */
+.brand { position: relative; display: flex; align-items: center; gap: 10px; padding: 0 4px; border: 0; background: none; white-space: nowrap; font-family: var(--font-brand); font-weight: 700; letter-spacing: .08em; }
+.brand.on::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; background: var(--accent); }
 .brand-mark { width: 9px; height: 9px; background: var(--accent); transform: rotate(45deg); flex: none; }
 .mock-tag { font-family: var(--font-mono); font-size: 0.714em; color: var(--hold); border: 1px solid var(--hold); padding: 0 5px; letter-spacing: .1em; }
 
@@ -186,6 +188,133 @@ code { font-family: var(--font-mono); font-size: .9em; padding: 0 4px; backgroun
 /* 본문 */
 /* 숨겨 둔 설정창이 오른쪽 바깥에 걸쳐 페이지 전체가 가로로 밀리지 않게 자른다. 가로 스크롤은 흐름 안에서만 */
 .layout { display: flex; min-height: 0; position: relative; overflow: hidden; }
+.layout[hidden] { display: none; }
+/* 오버시어 페이지(overseer-page.js): 탭 화면 자리를 통째로 쓴다. 사용량 막대 아래부터 시작한다
+   맨 윗줄에 같은 레벨의 카드(디렉터, 팩토리)가 나란히 선다. 디렉터 카드 아래에는 디렉터 세션의 커맨드 패널이 남은 높이를 채우고,
+   팩토리 카드 아래에는 태스크 세션 타입 칸. 터미널 창을 열면 페이지 오른쪽에 붙는다(app.js 의 placePanes)
+   좁은 화면에서는 한 줄에 하나씩 위아래로 쌓인다 */
+.ov-page { min-height: 0; position: relative; display: flex; overflow: hidden; }
+.ov-page[hidden] { display: none; }
+.ov-empty { padding: 40px; text-align: center; color: var(--muted); font-family: var(--font-mono); font-size: .857em; letter-spacing: .08em; }
+.ov-col { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow: auto; padding: 20px 24px; }
+.ov-units {
+  flex: 1; min-height: 0; width: 100%; max-width: 1400px; margin: 0 auto;
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); grid-template-rows: minmax(0, 1fr); gap: 28px 20px;
+}
+.ov-unit { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.ov-unit-top { flex: none; }
+.u-factory { overflow-y: auto; scrollbar-width: thin; }
+/* 카드 안에 펼친 것(기억과 경험, 치프, 스케쥴)이 길면 그 안에서 스크롤한다. 커맨드 패널 자리를 남긴다 */
+.u-director .ov-parts { max-height: 36vh; overflow-y: auto; scrollbar-width: thin; }
+/* 디렉터 커맨드 패널 자리. 탭 화면의 커맨드 패널(#main)을 옮겨 와 그린다 */
+.ov-cmd { flex: 1; min-height: 320px; display: flex; margin-top: 14px; border: 1px solid var(--line); }
+.ov-cmd > .pane-main { flex: 1; width: auto; }
+.ov-cmd .cmd-pane { border-left: 0; }
+.u-director { --kc: var(--p); }
+.u-factory { --kc: var(--accent); }
+.ov-card { padding: 12px 16px 14px; background: var(--panel); border: 1px solid color-mix(in srgb, var(--kc) 45%, var(--line)); border-radius: var(--radius); }
+/* 모델·에포트: 카드 라벨 옆 단추. 누르면 아래로 모델(왼쪽)과 에포트(오른쪽)를 고르는 창이 열린다 */
+.ov-model-wrap { position: relative; display: flex; }
+.ov-model {
+  height: 22px; padding: 0 9px; border: 1px solid var(--line-strong); background: none; color: var(--text);
+  font: 600 0.857em var(--font-mono); white-space: nowrap;
+}
+.ov-model:hover:not(:disabled), .ov-model.on { color: var(--kc); border-color: var(--kc); }
+.ov-model:disabled { color: var(--muted); opacity: .6; cursor: default; }
+.ov-model-menu {
+  position: absolute; top: calc(100% + 6px); left: 0; z-index: 30; display: flex; gap: 4px; padding: 4px;
+  border: 1px solid var(--line-strong); background: var(--panel); box-shadow: 0 8px 24px rgba(0, 0, 0, .35);
+}
+.ov-mm-col { display: flex; flex-direction: column; min-width: 92px; }
+.ov-mm-models { min-width: 168px; max-height: min(60vh, 420px); overflow-y: auto; scrollbar-width: thin; border-right: 1px solid var(--line); padding-right: 4px; }
+.ov-mm-head { padding: 4px 10px 6px; font: 600 11px var(--font-display); letter-spacing: .08em; color: var(--muted); }
+.ov-model-menu button {
+  display: flex; align-items: center; padding: 6px 10px; border: 0; background: none; color: var(--text);
+  font: 600 13px var(--font-display); text-align: left; white-space: nowrap;
+}
+.ov-model-menu button:hover { background: color-mix(in srgb, var(--kc) 12%, transparent); }
+.ov-model-menu button.on { color: var(--kc); }
+.ov-model-menu button.on span::before { content: '✓ '; }
+.ov-mm-none { max-width: 120px; padding: 6px 10px; font-size: 12px; color: var(--muted); line-height: 1.5; }
+.ov-sample { font: 0.714em var(--font-mono); letter-spacing: .1em; color: var(--muted); border: 1px dashed var(--line-strong); padding: 0 6px; }
+/* 카드 라벨(DIRECTOR 등)은 단추다. 누르면 목표(없으면 맡은 일)가 풍선으로 라벨 아래에 뜬다 */
+.ov-card { position: relative; }
+.ov-label { cursor: pointer; transition: background .15s; }
+.ov-label:hover, .ov-label.on { background: color-mix(in srgb, var(--kc) 22%, transparent); }
+.ov-role-tip {
+  position: absolute; z-index: 3; left: 12px; top: 40px; max-width: min(480px, calc(100% - 24px));
+  padding: 8px 12px; background: var(--panel-2, var(--panel)); border: 1px solid var(--kc); color: var(--text); line-height: 1.55;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, .45);
+}
+.ov-tip-head { margin-bottom: 4px; font: 600 11px var(--font-display); letter-spacing: .08em; color: var(--kc); }
+.ov-goals { margin: 0; padding-left: 1.4em; }
+.ov-goals li + li { margin-top: 4px; }
+/* 서버의 기록이 아직 없을 때 목록 자리에 보이는 한 줄 */
+.ov-none { padding: 8px 4px 10px; border-top: 1px solid var(--line); color: var(--muted); font-size: 0.929em; }
+.ov-sub-head .ov-sample { margin-left: auto; }
+.ov-card .ov-sub-head { margin-top: 16px; }
+/* 카드 안 아이콘 단추: 아이콘 위, 이름 아래의 네모 칸을 3열로 */
+.ov-tools { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 14px; }
+.ov-tool { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 12px 4px 9px; border: 1px solid var(--line); background: color-mix(in srgb, var(--kc) 4%, transparent); color: var(--muted); font-size: 0.857em; transition: color .15s, border-color .15s, background .15s; }
+.ov-tool svg { color: color-mix(in srgb, var(--kc) 80%, var(--muted)); }
+.ov-tool:hover { color: var(--text); border-color: color-mix(in srgb, var(--kc) 60%, var(--line)); background: color-mix(in srgb, var(--kc) 10%, transparent); }
+.ov-tool:hover svg { color: var(--kc); }
+.ov-tool.on { color: var(--text); border-color: var(--kc); background: color-mix(in srgb, var(--kc) 14%, transparent); }
+.ov-tool.on svg { color: var(--kc); }
+/* 단추가 여는 목록: 한 줄에 하나. 치프 목록, 반복 작업과 서버 알림 */
+.ov-list { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line); }
+.ov-list > li { display: flex; align-items: center; gap: 10px; min-height: 38px; padding: 6px 4px; border-bottom: 1px solid var(--line); }
+.ov-chief-name { flex: none; font-weight: 600; }
+.ov-chief-doing { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--muted); }
+.ov-chief-tasks { flex: none; font: 0.786em var(--font-mono); color: var(--muted); }
+.ov-sched-kind { flex: none; font: 0.786em var(--font-display); letter-spacing: .04em; padding: 0 7px; border: 1px solid currentColor; }
+.ov-sched.k-repeat .ov-sched-kind { color: var(--accent); }
+.ov-sched.k-alert .ov-sched-kind { color: var(--hold); }
+.ov-sched-when { flex: none; font: 0.857em var(--font-mono); color: var(--text); }
+.ov-sched-what { flex: 1; min-width: 0; color: var(--muted); }
+.ov-sched-new { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.ov-sched-new select, .ov-sched-new input { min-width: 0; padding: 6px 8px; border: 1px solid var(--line-strong); background: var(--bg); color: var(--text); font: inherit; font-size: 0.929em; }
+.ov-sched-new input { flex: 1 1 160px; }
+.ov-sched-new input:focus, .ov-sched-new select:focus { outline: none; border-color: var(--kc); }
+.ov-sched-add { padding: 6px 14px; border: 1px solid var(--kc); background: color-mix(in srgb, var(--kc) 14%, transparent); color: var(--text); }
+.ov-sub-head { display: flex; align-items: center; gap: 8px; margin: 22px 0 6px; font: 600 0.786em var(--font-display); letter-spacing: .08em; color: var(--muted); }
+.ov-sub-head b { font: 0.929em var(--font-mono); color: var(--text); }
+/* 태스크 세션 타입: 평소에는 이름만 보이는 4열. 누른 칸은 제자리에서 오른쪽 옆 칸까지(맨 오른쪽이면 왼쪽 옆 칸까지) 2열 폭으로 커지고,
+   내용 높이만큼 아래 칸을 차지한다. 자리와 높이는 overseer-page.js 가 정한다. 비는 자리는 다른 칸이 채운다
+   칸 높이와 칸 사이는 overseer-page.js 의 OV_ROW, OV_GAP 과 같다 */
+.ov-types { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); grid-auto-rows: 40px; grid-auto-flow: dense; gap: 8px; }
+.ov-t { min-width: 0; overflow: hidden; background: var(--panel); border: 1px solid var(--line); cursor: pointer; transition: border-color .15s; }
+.ov-t:hover { border-color: color-mix(in srgb, var(--kc) 60%, var(--line)); }
+.ov-t.open { grid-column: span 2; border-color: var(--kc); }
+.ov-t-in { padding: 9px 12px; }
+.ov-t-name { line-height: 20px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ov-t.open .ov-t-name { font-weight: 600; white-space: normal; }
+.ov-t-role { margin-top: 4px; color: var(--muted); line-height: 1.55; }
+.ov-t-body { display: grid; grid-template-columns: auto 1fr; gap: 3px 14px; margin: 10px 0 0; line-height: 1.55; }
+.ov-t-body dt { font: 0.786em var(--font-display); letter-spacing: .06em; color: var(--muted); padding-top: 3px; }
+.ov-t-body dd { margin: 0; }
+.ov-exp { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line); }
+.ov-x { border-bottom: 1px solid var(--line); }
+.ov-x.r-pos { --xc: var(--ok); }
+.ov-x.r-neg { --xc: var(--rej); }
+.ov-x.r-late { --xc: var(--hold); }
+.ov-x-react { font-weight: 600; color: var(--xc, var(--muted)); }
+/* 기억: 사용자 경향 한 줄. 앞에 종류 */
+.ov-mem-kind { flex: none; min-width: 6.5em; font: 0.786em var(--font-display); letter-spacing: .04em; padding: 0 7px; border: 1px solid currentColor; text-align: center; }
+.ov-mem.k-value .ov-mem-kind { color: var(--accent); }
+.ov-mem.k-pos .ov-mem-kind { color: var(--ok); }
+.ov-mem.k-neg .ov-mem-kind { color: var(--rej); }
+.ov-mem.k-late .ov-mem-kind { color: var(--hold); }
+.ov-mem-line { flex: 1; min-width: 0; }
+.ov-x-line { display: flex; align-items: center; gap: 10px; width: 100%; padding: 9px 4px; border: 0; background: none; text-align: left; }
+.ov-x-line:hover .ov-x-text, .ov-x.open .ov-x-text { color: var(--text); }
+.ov-x-mark { flex: none; width: 7px; height: 7px; transform: rotate(45deg); background: var(--xc, var(--muted)); }
+.ov-x-text { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: color-mix(in srgb, var(--text) 82%, var(--muted)); }
+.ov-x.open .ov-x-text { white-space: normal; }
+.ov-x-at { flex: none; font: 0.786em var(--font-mono); color: var(--muted); }
+.ov-x-body { display: grid; grid-template-columns: auto 1fr; gap: 4px 14px; margin: 0; padding: 2px 4px 12px 21px; line-height: 1.55; }
+.ov-x-body dt { font: 0.786em var(--font-display); letter-spacing: .06em; color: var(--muted); padding-top: 3px; }
+.ov-x-body dd { margin: 0; }
 /* 왼쪽 모듈 패널은 남는 폭을 쓰고, 오른쪽 커맨드 패널(지난 턴 띠 포함)은 정해진 폭 */
 .mod-host { flex: 1; min-width: 0; display: flex; position: relative; }
 .pane-main { flex: none; width: calc(var(--cmd-w) + 30px); min-width: 0; display: flex; position: relative; }
@@ -880,7 +1009,17 @@ kbd.tag {
   body { min-width: 0; height: 100dvh; }
 
   .topbar { gap: 6px; height: 46px; padding: 0 6px 0 4px; }
-  .brand, #toggle-term, .tab .agent { display: none; }
+  #toggle-term, .tab .agent { display: none; }
+  /* 휴대폰에서는 OVERSEER 글자를 빼고 주황 다이아몬드만 크게 남겨 오버시어 페이지로 가는 단추로 쓴다 */
+  .brand { padding: 0 12px; }
+  .brand-name, .brand .mock-tag { display: none; }
+  .brand .brand-mark { width: 14px; height: 14px; }
+  .ov-col { padding: 16px 10px 28px; }
+  .ov-units { flex: none; grid-template-columns: minmax(0, 1fr); grid-template-rows: none; }
+  .u-director .ov-parts { max-height: none; }
+  .ov-cmd { flex: none; height: 80dvh; }
+  /* 휴대폰 폭에서 4열은 이름이 잘려 2열로 둔다. 누른 칸은 두 칸 폭이라 한 줄을 다 쓴다 */
+  .ov-types { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .tab { gap: 7px; padding: 0 10px; }
   .tab.on::after { left: 6px; right: 6px; }
 

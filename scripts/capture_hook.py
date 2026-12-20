@@ -16,6 +16,7 @@ if (ROOT / 'src' / 'project_manager').is_dir():
 
 from loguru import logger
 
+from project_manager.l0.director_record import DirectorRecord
 from project_manager.l0.install_layout import InstallLayout
 from project_manager.l0.permission_gate import PermissionGate
 from project_manager.l0.record_store import RecordStore
@@ -37,8 +38,11 @@ def main() -> int:
         logger.debug(f"입력 받음: event={hook_input.get('hook_event_name')}, session={hook_input.get('session_id')}")
         gate = PermissionGate(DATA / 'permissions', int(PORT) if PORT and PORT.isdigit() else None)
         # 기록 목록은 세션 시작(목록 주입)과 입력(변경 고지) 때만 읽는다
-        records = RecordStore() if hook_input.get('hook_event_name') in ('SessionStart', 'UserPromptSubmit') else None
-        out = CaptureHook(DATA / 'captures', InstallLayout().protocol, gate, records).run(hook_input, TAB, PROJECT)
+        starts = hook_input.get('hook_event_name') in ('SessionStart', 'UserPromptSubmit')
+        records = RecordStore() if starts else None
+        # 디렉터 폴더에서 띄운 세션이면 디렉터의 목표와 기억도 넣는다. 다른 폴더인지는 CaptureHook 이 가린다
+        director = DirectorRecord(DATA / 'director') if starts else None
+        out = CaptureHook(DATA / 'captures', InstallLayout().protocol, gate, records, director).run(hook_input, TAB, PROJECT)
         if out:
             sys.stdout.buffer.write(out.encode('utf-8'))
     except Exception:

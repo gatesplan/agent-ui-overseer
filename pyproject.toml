@@ -32,6 +32,9 @@ packages = ["src/project_manager"]
 "docs/item-protocol.md" = "project_manager/_assets/item-protocol.md"
 "scripts/capture_hook.py" = "project_manager/_assets/scripts/capture_hook.py"
 "scripts/overseer_mcp.py" = "project_manager/_assets/scripts/overseer_mcp.py"
+"scripts/director_mcp.py" = "project_manager/_assets/scripts/director_mcp.py"
+"scripts/nn_record.py" = "project_manager/_assets/scripts/nn_record.py"
+"scripts/pty_host.py" = "project_manager/_assets/scripts/pty_host.py"
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

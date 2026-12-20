@@ -23,10 +23,14 @@ create table if not exists drafts (
   data text not null,
   updated_at text not null
 );
+create table if not exists tab_models (
+  tab_id text primary key,
+  model text not null
+);
 '''
 
 
-# 이 컴퓨터의 패널 상태. 열린 탭, 보낸 메시지, 작성 중 초안을 SQLite 에 둔다
+# 이 컴퓨터의 패널 상태. 열린 탭, 탭에서 고른 모델, 보낸 메시지, 작성 중 초안을 SQLite 에 둔다
 # 사안과 결정은 프로젝트의 것이라 여기 두지 않는다(ProjectJournal)
 class PanelStore:
     def __init__(self, path: str | Path):
@@ -53,6 +57,19 @@ class PanelStore:
     def open_tabs(self) -> list[dict]:
         rows = self.db.execute('select * from tabs where closed_at is null order by created_at').fetchall()
         return [dict(r) for r in rows]
+
+    # 탭에서 고른 모델(실행 인자 --model 값). None 이면 고른 것을 지운다
+    def set_tab_model(self, tab_id: str, model: str | None) -> None:
+        with self.db:
+            if model is None:
+                self.db.execute('delete from tab_models where tab_id = ?', (tab_id,))
+            else:
+                self.db.execute('insert into tab_models (tab_id, model) values (?, ?) '
+                                'on conflict(tab_id) do update set model = excluded.model', (tab_id, model))
+
+    def tab_model(self, tab_id: str) -> str | None:
+        row = self.db.execute('select model from tab_models where tab_id = ?', (tab_id,)).fetchone()
+        return row['model'] if row else None
 
     # 보낸 메시지를 남기고 메시지 ID 를 돌려준다. 거기 담긴 결정은 프로젝트 기록에 따로 쓴다
     def add_message(self, tab_id: str, text: str) -> int:

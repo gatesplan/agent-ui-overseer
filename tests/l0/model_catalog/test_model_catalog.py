@@ -30,28 +30,41 @@ def ok(models) -> dict:
     return {'subtype': 'success', 'response': {'commands': [], 'models': models}}
 
 
-# CLI 가 준 순서 그대로, 화면이 쓰는 칸만 남긴다
+# CLI 가 준 순서 그대로, 화면이 쓰는 칸과 고를 수 있는 에포트 단계만 남긴다
 def test_models_keep_cli_order_and_only_display_fields(tmp_path):
+    levels = ['low', 'medium', 'high', 'xhigh', 'max']
     models = [
         {'value': 'default', 'resolvedModel': 'claude-opus-5-5', 'displayName': 'Default (recommended)',
-         'description': 'Opus 5.5 · Best for everyday, complex tasks', 'supportsEffort': True},
+         'description': 'Opus 5.5 · Best for everyday, complex tasks', 'supportsEffort': True, 'supportedEffortLevels': levels,
+         'supportsFastMode': True},
         {'value': 'fable', 'resolvedModel': 'claude-fable-5-2', 'displayName': 'Fable 5.2', 'description': 'For your toughest challenges'},
-        {'value': 'claude-opus-4-8', 'resolvedModel': 'claude-opus-4-8', 'displayName': 'Opus 4.8', 'description': ''},
+        {'value': 'claude-opus-4-6', 'resolvedModel': 'claude-opus-4-6', 'displayName': 'Opus 4.6', 'description': '',
+         'supportsEffort': True, 'supportedEffortLevels': ['low', 'medium', 'high', 'max']},
     ]
     result = fake_claude(tmp_path, ok(models)).fetch()
     assert result['status'] == 'ok' and result['message'] == ''
     assert result['models'] == [
         {'value': 'default', 'resolvedModel': 'claude-opus-5-5', 'displayName': 'Default (recommended)',
-         'description': 'Opus 5.5 · Best for everyday, complex tasks'},
-        {'value': 'fable', 'resolvedModel': 'claude-fable-5-2', 'displayName': 'Fable 5.2', 'description': 'For your toughest challenges'},
-        {'value': 'claude-opus-4-8', 'resolvedModel': 'claude-opus-4-8', 'displayName': 'Opus 4.8', 'description': ''},
+         'description': 'Opus 5.5 · Best for everyday, complex tasks', 'efforts': levels},
+        {'value': 'fable', 'resolvedModel': 'claude-fable-5-2', 'displayName': 'Fable 5.2', 'description': 'For your toughest challenges',
+         'efforts': []},
+        {'value': 'claude-opus-4-6', 'resolvedModel': 'claude-opus-4-6', 'displayName': 'Opus 4.6', 'description': '',
+         'efforts': ['low', 'medium', 'high', 'max']},
     ]
+
+
+# 에포트를 고를 수 없다고 한 모델은 단계가 적혀 있어도 비우고, 글이 아닌 단계는 버린다
+def test_efforts_need_support_flag_and_text_levels():
+    rows = [{'value': 'a', 'supportsEffort': False, 'supportedEffortLevels': ['high']},
+            {'value': 'b', 'supportsEffort': True, 'supportedEffortLevels': 'high'},
+            {'value': 'c', 'supportsEffort': True, 'supportedEffortLevels': ['low', 3, '', 'max']}]
+    assert [m['efforts'] for m in ModelCatalog.models(rows)] == [[], [], ['low', 'max']]
 
 
 # 값이 없는 항목은 버리고, 가리키는 모델이나 이름이 없으면 값으로 채운다
 def test_models_skip_rows_without_value_and_fill_missing_names():
     assert ModelCatalog.models([{'displayName': '값 없음'}, 'x', {'value': 'claude-x-1'}]) == [
-        {'value': 'claude-x-1', 'resolvedModel': 'claude-x-1', 'displayName': 'claude-x-1', 'description': ''}]
+        {'value': 'claude-x-1', 'resolvedModel': 'claude-x-1', 'displayName': 'claude-x-1', 'description': '', 'efforts': []}]
     assert ModelCatalog.models(None) == []
 
 

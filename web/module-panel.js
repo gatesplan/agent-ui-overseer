@@ -5,7 +5,8 @@
 'use strict';
 
 // 그려 둔 탭, 폴더별 노드 순서(새 모듈은 줄 끝에 붙여 기존 노드가 움직이지 않게), 마우스 미리보기
-const MP = { tab: null, order: {}, hoverKey: null, hoverTimer: 0, peek: null, editing: null };
+// stale: 오버시어 페이지에 있느라 그리지 못했다. 탭 화면으로 돌아오면 그린다
+const MP = { tab: null, order: {}, hoverKey: null, hoverTimer: 0, peek: null, editing: null, stale: false };
 
 const mpNorm = p => String(p || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
 const mpShort = name => name.split('.').pop();
@@ -40,8 +41,8 @@ function mpSet(s, result) {
 function onModulesEvent(msg) {
   let hit = false;
   sessions.filter(s => mpNorm(s.cwd) === mpNorm(msg.cwd)).forEach(s => { mpSet(s, msg.modules); if (s.id === ui.cur) hit = true; });
-  // 스펙을 보고 있으면 지도만 바꿔 두고 다시 그리지 않는다. 모듈로 돌아올 때 새 지도로 그린다
-  if (hit && spView(cur()) !== 'spec') { renderModules(); mpTick(); }
+  // 다른 패널을 보고 있으면 지도만 바꿔 두고 다시 그리지 않는다. 모듈로 돌아올 때 새 지도로 그린다
+  if (hit && spView(cur()) === 'mod') { renderModules(); mpTick(); }
 }
 
 // 패키지 --------------------------------------------------------------------
@@ -315,6 +316,9 @@ function mpTabsHTML(s, active) {
 function renderModules() {
   const host = $('#modhost');
   if (!host) return;
+  // 오버시어 페이지에서는 좌측 패널이 보이지 않고 cur() 가 디렉터 세션이다. 탭 화면으로 돌아올 때 그린다
+  if (ui.page) { MP.stale = true; return; }
+  MP.stale = false;
   const s = cur();
   MP.tab = ui.cur;
   $('#layout').classList.toggle('left-fold', !!(s && ui.leftFold));
@@ -322,6 +326,7 @@ function renderModules() {
   // 접어 둔 동안은 띠만 그린다. 커맨드 패널 카드의 모듈 칩이 지도를 쓰니 지도는 받아 둔다
   if (ui.leftFold) { mpLoad(s); host.innerHTML = spFoldStripHTML(s); return; }
   if (spView(s) === 'spec') { renderSpec(s, host); return; }
+  if (spView(s) === 'nn') { renderNets(s, host); return; }
   mpLoad(s);
   const r = s.modules;
   const pkgs = mpPackages(s);
@@ -636,8 +641,8 @@ document.addEventListener('click', e => {
     const ix = mpIndex(s, pkg);
     if (!ix?.mods[id]) return;
     if (pkg !== mpPkg(s)) mpSetPkg(s, pkg);
-    // 스펙을 보고 있었거나 접어 두었으면 모듈 지도로 돌아가 그 모듈을 보인다
-    if (spView(s) === 'spec') spSetView(s, 'mod');
+    // 다른 패널을 보고 있었거나 접어 두었으면 모듈 지도로 돌아가 그 모듈을 보인다
+    if (spView(s) !== 'mod') spSetView(s, 'mod');
     spSetFold(false);
     const open = mpOpenSet(s);
     for (let p = ix.mods[id].scope; p && ix.mods[p]; p = ix.mods[p].scope) open.add(p);

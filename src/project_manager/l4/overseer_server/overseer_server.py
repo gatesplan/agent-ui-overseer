@@ -9,10 +9,12 @@ from aiohttp import WSMsgType, web
 from loguru import logger
 
 from ...l0.conda_envs import CondaEnvs
+from ...l0.director_record import DirectorRecord
 from ...l0.install_layout import InstallLayout
 from ...l0.launch_env import LaunchEnv
 from ...l0.model_catalog import ModelCatalog
 from ...l0.module_map import ModuleMap
+from ...l0.nn_diagrams import NnDiagrams
 from ...l0.panel_store import PanelStore
 from ...l0.plan_usage import PlanUsage
 from ...l0.project_finder import ProjectFinder
@@ -20,7 +22,9 @@ from ...l0.project_key import ProjectKey
 from ...l0.project_spec import ProjectSpec
 from ...l0.record_store import RecordStore
 from ...l1.map_watcher import MapWatcher
+from ...l1.pty_link import PtyLink
 from ...l2.agent_tab import AgentTab
+from ...l3.director_tab import DirectorTab
 from ...l3.tab_manager import TabManager
 
 # 화면, 규약, MCP 스크립트가 있는 곳. 저장소에서 돌 때와 설치한 패키지로 돌 때가 다르다
@@ -33,17 +37,31 @@ MAP_INTERVAL = 1.0
 # 패널 서버. 화면 파일(web/), API, 상태 알림과 터미널 WebSocket 을 한 포트에서 맡는다
 class OverseerServer:
     # project_roots: 새 세션 창에 보일 프로젝트 루트들. 없으면 드라이브마다 루트의 Projects 폴더
-    def __init__(self, data_dir: Path, claude_args: str = '', project_roots: list[str] | None = None):
+    # director_session: 켜질 때 디렉터 세션을 띄운다. 디렉터 세션은 늘 떠 있어야 한다
+    def __init__(self, data_dir: Path, claude_args: str = '', project_roots: list[str] | None = None,
+                 director_session: bool = False):
         self.store = PanelStore(data_dir / 'overseer.db')
         self.records = RecordStore()
-        # 결정 아카이브 조회 MCP 서버. 이 서버와 같은 파이썬으로 띄운다
-        mcp = {'command': sys.executable, 'args': [str(LAYOUT.mcp_script)]}
-        self.tabs = TabManager(self.store, data_dir / 'captures', claude_args, self.records, mcp)
+        # 오버시어 페이지의 디렉터 기록(목표, 기억, 경험, 설정, 치프). 디렉터 세션이 MCP 도구로 쓰면 서명이 바뀌어 화면에 알린다
+        # 디렉터 세션은 이 폴더에서 돈다. 탭 줄에는 없고 오버시어 페이지에서만 다룬다
+        self.director = DirectorRecord(data_dir / 'director')
+        self._director_sig = self.director.signature()
+        self.director_session = director_session
+        # 결정 아카이브 조회 MCP 서버와 디렉터 도구 MCP 서버. 이 서버와 같은 파이썬으로 띄운다
+        self.mcp = {'command': sys.executable, 'args': [str(LAYOUT.mcp_script)]}
+        self.director_mcp = {'command': sys.executable, 'args': [str(LAYOUT.director_mcp_script)]}
+        self.captures = data_dir / 'captures'
+        # 보관 프로세스 연결. 탭의 claude 터미널은 그 프로세스가 열어 두어 이 서버를 다시 띄워도 끊기지 않는다. 없으면 띄운다
+        self.link = PtyLink(data_dir, PtyLink.host_command(LAYOUT.pty_host_script, data_dir))
+        self.tabs = TabManager(self.store, self.captures, claude_args, self.records, self.mcp,
+                               makers={ProjectKey.of(str(self.director.folder)): self._director_tab}, link=self.link)
         self.finder = ProjectFinder(roots=project_roots)
         # 모듈 패널의 지도. 화면이 연 프로젝트만 지켜본다
         self.maps = MapWatcher(ModuleMap())
         # 스펙 패널이 한 번이라도 받은 프로젝트의 spec.json 서명: {프로젝트 키: {cwd, sig}}. 바뀌면 알린다
         self.specs: dict[str, dict] = {}
+        # 신경망 패널이 한 번이라도 받은 프로젝트의 도면 서명: {프로젝트 키: {cwd, sig}}. 바뀌면 알린다
+        self.nets: dict[str, dict] = {}
         # 탭 아래 사용량 막대. 계정 단위라 에이전트 종류마다 하나: {'claude': PlanUsage.fetch 결과}
         self.plan = PlanUsage(env=AgentTab.child_env(dict(os.environ)))
         self.usage: dict[str, dict] = {}
@@ -65,11 +83,14 @@ class OverseerServer:
             web.get('/api/usage', self._usage),
             web.get('/api/models', self._models),
             web.get('/api/launch', self._launch),
+            web.get('/api/director', self._director),
+            web.put('/api/director/settings', self._director_settings),
             web.post('/api/tabs/{id}/permission', self._permission),
             web.post('/api/tabs/{id}/close-held', self._close_held),
             web.get('/api/tabs', self._list),
             web.post('/api/tabs', self._open),
             web.post('/api/tabs/{id}/resume', self._resume),
+            web.post('/api/tabs/{id}/relaunch', self._relaunch),
             web.put('/api/tabs/{id}/launch', self._set_launch),
             web.delete('/api/tabs/{id}', self._close),
             web.post('/api/tabs/{id}/send', self._send),
@@ -80,6 +101,7 @@ class OverseerServer:
             web.get('/api/tabs/{id}/modules', self._modules),
             web.get('/api/tabs/{id}/spec', self._spec),
             web.post('/api/tabs/{id}/spec', self._spec_write),
+            web.get('/api/tabs/{id}/nets', self._nets),
             web.get('/api/tabs/{id}/files/{path:.+}', self._file),
             web.get('/ws/events', self._events),
             web.get('/ws/term/{id}', self._term),
@@ -99,6 +121,7 @@ class OverseerServer:
         parser.add_argument('--projects', action='append', metavar='DIR',
                             help='새 세션 창에 보일 프로젝트 루트. 여러 번 줄 수 있다. 환경변수 OVERSEER_PROJECTS(; 로 구분)로도 된다. '
                                  '없으면 드라이브마다 루트의 Projects 폴더')
+        parser.add_argument('--no-director', action='store_true', help='디렉터 세션을 띄우지 않는다')
         args = parser.parse_args()
         env_roots = [p for p in os.environ.get('OVERSEER_PROJECTS', '').split(os.pathsep) if p.strip()]
         roots = args.projects or env_roots or None
@@ -106,12 +129,18 @@ class OverseerServer:
         # 자식 claude 의 훅이 권한 결정을 물을 곳(이 서버)과 기록 폴더. child_env 가 환경을 그대로 넘긴다
         os.environ['OVERSEER_PORT'] = str(args.port)
         os.environ['OVERSEER_DATA'] = str(args.data.resolve())
-        server = OverseerServer(args.data, args.claude_args, roots)
+        server = OverseerServer(args.data, args.claude_args, roots, director_session=not args.no_director)
         print(f'Overseer: http://{args.host}:{args.port}/', flush=True)
         web.run_app(server.app, host=args.host, port=args.port, print=None)
 
     async def _startup(self, app: web.Application) -> None:
-        self.tabs.restore()
+        # 보관 프로세스를 띄우고 붙느라 몇 초 걸릴 수 있다
+        await asyncio.to_thread(self.tabs.restore)
+        if self.director_session:
+            try:
+                await asyncio.to_thread(self._run_director)
+            except Exception:
+                logger.exception("디렉터 세션을 띄우지 못했다")
         self._answers = {tab.id: tab.answers for tab in self.tabs.tabs.values()}
         app['poller'] = asyncio.create_task(self._poll_loop())
         app['mapper'] = asyncio.create_task(self._map_loop())
@@ -124,7 +153,8 @@ class OverseerServer:
         for task in (self._usage_task, self._models_task):
             if task:
                 task.cancel()
-        self.tabs.shutdown()
+        # 세션은 끝내지 않는다. 보관 프로세스에 남아 다음 서버가 다시 붙는다
+        self.link.close()
 
     # 훅 기록과 프로세스 종료를 살펴 바뀐 탭 상태를 알린다. 응답이 끝난 탭이 있으면 사용량을 다시 받는다
     async def _poll_loop(self) -> None:
@@ -191,7 +221,7 @@ class OverseerServer:
         await self._broadcast({'type': 'models', 'models': self.models})
 
     # 화면이 연 프로젝트의 소스가 바뀌면 모듈 지도를 다시 받아 알린다. 닫힌 탭의 폴더는 그만 본다
-    # 책임이 바뀐 모듈은 그 폴더 탭의 세션 이력에 남긴다. spec.json 이 바뀌어도 같은 간격으로 알린다
+    # 책임이 바뀐 모듈은 그 폴더 탭의 세션 이력에 남긴다. spec.json 과 신경망 도면이 바뀌어도 같은 간격으로 알린다
     async def _map_loop(self) -> None:
         while True:
             await asyncio.sleep(MAP_INTERVAL)
@@ -205,21 +235,80 @@ class OverseerServer:
                         await self._announce(tab)
                 for cwd, spec in await asyncio.to_thread(self._spec_changes, cwds):
                     await self._broadcast({'type': 'spec', 'cwd': cwd, 'spec': spec})
+                for cwd, nets in await asyncio.to_thread(self._net_changes, cwds):
+                    await self._broadcast({'type': 'nets', 'cwd': cwd, 'nets': nets})
+                if await asyncio.to_thread(self._director_changed):
+                    await self._broadcast({'type': 'director'})
+                await self._relaunch_stale()
             except Exception:
                 logger.exception("모듈 지도 갱신 실패")
 
-    # 스펙 패널이 받은 뒤 spec.json 이 바뀐(생기거나 지워진 것 포함) 프로젝트: [(폴더, 새 스펙)]. 열린 탭이 없는 프로젝트는 그만 본다
+    # 띄울 설정(탭에서 고른 모델, 디렉터 설정의 모델과 에포트)과 다르게 떠 있는 탭을 쉴 때 이어서 다시 띄운다
+    async def _relaunch_stale(self) -> None:
+        for tab in [t for t in self.tabs.tabs.values() if t.stale()]:
+            logger.info(f"띄울 설정이 바뀌어 다시 띄운다: tab={tab.id}")
+            # 터미널 창 크기 그대로. 기본 크기로 띄우면 화면의 터미널과 줄바꿈이 어긋난다
+            size = (tab.pty.rows, tab.pty.cols) if tab.pty else (40, 120)
+            await asyncio.to_thread(self.tabs.restart, tab.id, *size)
+            await self._announce(tab)
+
+    # 디렉터 폴더의 탭을 만든다. 디렉터 설정으로 띄우고 디렉터 도구를 붙인다
+    def _director_tab(self, tab_id: str, args: str) -> DirectorTab:
+        return DirectorTab(tab_id, str(self.director.folder), args, self.store, self.captures, self._director_launch,
+                           self.records, self.mcp, self.director_mcp, self.link)
+
+    # 디렉터 세션에 넣을 설정. 고른 모델이 받지 않는 에포트는 뺀다. 모델 목록을 아직 받지 못했으면 고른 그대로
+    def _director_launch(self) -> dict:
+        settings = self.director.settings()
+        listed = (self.models.get('claude') or {}).get('models') or []
+        entry = next((m for m in listed if m['value'] == settings['model']), None)
+        levels = entry.get('efforts') if entry else None
+        if isinstance(levels, list) and settings['effort'] not in levels:
+            return {**settings, 'effort': ''}
+        return settings
+
+    # 디렉터 세션을 띄운다. 처음이면 디렉터 폴더에 탭을 열고, 꺼져 있으면 마지막 세션으로 이어서 띄운다
+    def _run_director(self) -> DirectorTab:
+        folder = self.director.folder
+        folder.mkdir(parents=True, exist_ok=True)
+        tab = self.tabs.find(str(folder))
+        if tab is None:
+            tab = self.tabs.open(str(folder))
+            logger.info(f"디렉터 세션을 띄웠다: tab={tab.id}")
+        elif not tab.alive:
+            self.tabs.resume(tab.id)
+            logger.info(f"디렉터 세션을 이어서 띄웠다: tab={tab.id}")
+        return tab
+
+    # 디렉터 기록이 지난번 본 뒤 바뀌었으면 True. 화면은 알림을 받으면 다시 받아 간다
+    def _director_changed(self) -> bool:
+        sig = self.director.signature()
+        if sig == self._director_sig:
+            return False
+        self._director_sig = sig
+        return True
+
+    # 스펙 패널이 받은 뒤 spec.json 이 바뀐(생기거나 지워진 것 포함) 프로젝트: [(폴더, 새 스펙)]
     def _spec_changes(self, cwds: list[str]) -> list[tuple[str, dict]]:
+        return self._file_changes(self.specs, ProjectSpec, cwds)
+
+    # 신경망 패널이 받은 뒤 도면이 바뀐(생기거나 지워진 것 포함) 프로젝트: [(폴더, 새 도면들)]
+    def _net_changes(self, cwds: list[str]) -> list[tuple[str, dict]]:
+        return self._file_changes(self.nets, NnDiagrams, cwds)
+
+    # 받아 간 때와 서명이 달라진 프로젝트를 다시 읽는다. 열린 탭이 없는 프로젝트는 그만 본다
+    @staticmethod
+    def _file_changes(seen: dict[str, dict], reader: type, cwds: list[str]) -> list[tuple[str, dict]]:
         keep = {ProjectKey.of(c) for c in cwds}
-        for key in [k for k in self.specs if k not in keep]:
-            del self.specs[key]
+        for key in [k for k in seen if k not in keep]:
+            del seen[key]
         out = []
-        for entry in self.specs.values():
-            spec = ProjectSpec(entry['cwd'])
-            sig = spec.signature()
+        for entry in seen.values():
+            source = reader(entry['cwd'])
+            sig = source.signature()
             if sig != entry['sig']:
                 entry['sig'] = sig
-                out.append((entry['cwd'], spec.read()))
+                out.append((entry['cwd'], source.read()))
         return out
 
     # 탭 상태 알림. 바뀐 턴만 싣는다(AgentTab.delta). 예전 화면은 tab-delta 를 몰라 무시하고 새로고침 때 전체를 받는다
@@ -259,7 +348,8 @@ class OverseerServer:
 
     # 훅이 권한 결정을 맡겨도 되는지 묻는다. permissions 가 없는 예전 서버면 훅은 기다리지 않는다
     async def _health(self, request: web.Request) -> web.Response:
-        return web.json_response({'ok': True, 'permissions': True})
+        # host: 탭 세션을 보관 프로세스에 맡기는 서버다. 재시작 스크립트는 이것을 보고 서버만 다시 띄울지 정한다
+        return web.json_response({'ok': True, 'permissions': True, 'host': True, 'hostPid': self.link.pid})
 
     # 화면의 권한 결정: {request_id, behavior: allow | deny | terminal, message}
     async def _permission(self, request: web.Request) -> web.Response:
@@ -286,6 +376,32 @@ class OverseerServer:
     # 커맨드 패널 머리줄의 모델 교체 목록. 처음 열 때 받고, 그 뒤 바뀐 것은 models 알림으로 간다
     async def _models(self, request: web.Request) -> web.Response:
         return web.json_response(self.models, dumps=lambda o: json.dumps(o, ensure_ascii=False))
+
+    # 오버시어 페이지가 그릴 디렉터 기록
+    async def _director(self, request: web.Request) -> web.Response:
+        snap = await asyncio.to_thread(self.director.snapshot)
+        return web.json_response(snap, dumps=lambda o: json.dumps(o, ensure_ascii=False))
+
+    # 디렉터 카드 머리의 모델·에포트: {model?, effort?}. 모델은 CLI 가 알려 준 목록에 있는 값, 에포트는 그 모델이 받는 단계만
+    # 에포트를 고르지 않는 모델로 바꿔도 고른 에포트는 남겨 둔다. 고르는 모델로 되돌리면 다시 쓴다
+    async def _director_settings(self, request: web.Request) -> web.Response:
+        body = await request.json()
+        if not isinstance(body, dict):
+            return web.json_response({'error': '설정은 {model, effort} 꼴이다'}, status=400)
+        listed = (self.models.get('claude') or {}).get('models') or []
+        model = str(body.get('model') or self.director.settings()['model'])
+        entry = next((m for m in listed if m['value'] == model), None)
+        if listed and entry is None:
+            return web.json_response({'error': f'CLI 가 알려 준 모델 목록에 없는 값이다: {model}'}, status=400)
+        effort = body.get('effort')
+        levels = entry.get('efforts') if entry else None
+        if effort and isinstance(levels, list) and effort not in levels:
+            return web.json_response({'error': f'{model} 은(는) 에포트 {effort} 를 받지 않는다'}, status=400)
+        try:
+            settings = self.director.set_settings(**body)
+        except ValueError as e:
+            return web.json_response({'error': str(e)}, status=400)
+        return web.json_response(settings)
 
     # 새 세션 창의 폴더 목록: 드라이브마다 루트 Projects 폴더 안의 프로젝트. 실행 환경 칸의 conda 단추 목록도 함께 준다
     async def _projects(self, request: web.Request) -> web.Response:
@@ -318,19 +434,27 @@ class OverseerServer:
             if body.get('create'):
                 cwd = str(self.finder.create(body['create'].get('root', ''), body['create'].get('name', '')))
             launch = body.get('launch')
-            tab = self.tabs.open(cwd, body.get('rows', 40), body.get('cols', 120), bool(body.get('skip_permissions')),
-                                 None if launch is None else str(launch))
-        except ValueError as e:
+            tab = await asyncio.to_thread(self.tabs.open, cwd, body.get('rows', 40), body.get('cols', 120),
+                                          bool(body.get('skip_permissions')), None if launch is None else str(launch))
+        except (ValueError, RuntimeError) as e:
             return web.json_response({'error': str(e)}, status=400)
         await self._announce(tab)
         self._check_models()
         return web.json_response(tab.state())
 
     async def _resume(self, request: web.Request) -> web.Response:
+        tab = self._tab(request)
         body = await request.json() if request.can_read_body else {}
-        tab = self.tabs.resume(request.match_info['id'], body.get('rows', 40), body.get('cols', 120))
+        try:
+            await asyncio.to_thread(self.tabs.resume, tab.id, body.get('rows', 40), body.get('cols', 120))
+        except RuntimeError as e:
+            return web.json_response({'error': str(e)}, status=503)
         await self._announce(tab)
         return web.json_response(tab.state())
+
+    # 쉴 때 이어서 다시 띄우라고 표시한다. 세션을 새로 띄워야 바뀌는 것(패널 도구, 시작 때 넣는 규약)을 고쳤을 때 재시작 스크립트가 부른다
+    async def _relaunch(self, request: web.Request) -> web.Response:
+        return web.json_response({'ok': self._tab(request).request_relaunch()})
 
     async def _close(self, request: web.Request) -> web.Response:
         tab_id = request.match_info['id']
@@ -376,7 +500,8 @@ class OverseerServer:
         await self._announce(tab)
         return web.json_response({'held': held})
 
-    # 모델 교체: {value}. CLI 가 알려 준 목록의 값만 터미널에 친다. 목록을 아직 못 받았으면 값 모양만 본다
+    # 모델 교체: {value}. CLI 가 알려 준 목록의 값만 그 탭에 남긴다. 목록을 아직 못 받았으면 값 모양만 본다
+    # 떠 있는 세션은 쉴 때 그 모델로 이어서 다시 띄운다(_relaunch_stale)
     async def _set_model(self, request: web.Request) -> web.Response:
         tab = self._tab(request)
         value = str((await request.json()).get('value', ''))
@@ -384,11 +509,9 @@ class OverseerServer:
         if known and value not in known:
             return web.json_response({'error': f'CLI 가 알려 준 모델 목록에 없는 값이다: {value}'}, status=400)
         try:
-            await tab.set_model(value)
+            tab.set_model(value)
         except ValueError as e:
             return web.json_response({'error': str(e)}, status=400)
-        except RuntimeError as e:
-            return web.json_response({'error': str(e)}, status=409)
         await self._announce(tab)
         return web.json_response({'ok': True})
 
@@ -439,6 +562,15 @@ class OverseerServer:
             return web.json_response({'error': got['message']}, status=409)
         logger.info(f"스펙 {op}: cwd={tab.cwd}")
         return web.json_response({'cwd': tab.cwd, 'spec': {'status': 'ok', 'spec': got['spec']}, 'path': got.get('path')},
+                                 dumps=lambda o: json.dumps(o, ensure_ascii=False))
+
+    # 신경망 패널의 도면들: 탭 프로젝트의 nnview/. 처음 받은 뒤로는 바뀐 것이 nets 알림으로 간다
+    # recorder 는 도면을 남기는 기록기 파일의 자리다. 도면이 없을 때 화면이 알려 준다
+    async def _nets(self, request: web.Request) -> web.Response:
+        tab = self._tab(request)
+        nets = NnDiagrams(tab.cwd)
+        self.nets[ProjectKey.of(tab.cwd)] = {'cwd': tab.cwd, 'sig': nets.signature()}
+        return web.json_response({'cwd': tab.cwd, 'nets': await asyncio.to_thread(nets.read), 'recorder': str(LAYOUT.nn_recorder)},
                                  dumps=lambda o: json.dumps(o, ensure_ascii=False))
 
     # 목업 라벨이 가리키는 프로젝트 안 파일. 경로째 내주어 목업이 상대 경로로 읽는 css, js 도 같은 자리에서 풀린다

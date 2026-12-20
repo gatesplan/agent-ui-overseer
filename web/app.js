@@ -50,7 +50,7 @@ let sessions = [];
 // 헤더 아래 사용량 막대. 계정 단위라 에이전트 종류마다 하나: { claude: {status, limits, at, message} }. 막대는 지금 탭 에이전트의 것
 // limits 는 /usage 의 막대와 같은 행 [{kind, label, percent, resets_at, severity}]. 서버가 응답이 끝날 때마다 다시 받아 알린다
 let usage = {};
-// 모델 교체 목록. 에이전트 종류마다 CLI 가 알려 준 목록: { claude: {status, models: [{value, resolvedModel, displayName, description}], at, message} }
+// 모델 교체 목록. 에이전트 종류마다 CLI 가 알려 준 목록: { claude: {status, models: [{value, resolvedModel, displayName, description, efforts}], at, message} }
 // 서버가 시작할 때와 새 탭을 띄울 때 받아 알린다
 let models = {};
 
@@ -63,9 +63,10 @@ function mockUsage() {
   ] } };
 }
 
-// 목업의 모델 목록. CLI 의 SDK 제어 요청 initialize 가 돌려준 models 를 옮겨 둔 것(Claude Code, 2026-11-18)
+// 목업의 모델 목록. CLI 의 SDK 제어 요청 initialize 가 돌려준 models 를 옮겨 둔 것(Claude Code, 2026-11-18. 에포트 단계는 2026-12-20)
 function mockModels() {
-  const m = (value, resolvedModel, displayName, description) => ({ value, resolvedModel, displayName, description });
+  const all = ['low', 'medium', 'high', 'xhigh', 'max'];
+  const m = (value, resolvedModel, displayName, description, efforts = all) => ({ value, resolvedModel, displayName, description, efforts });
   return { claude: { status: 'ok', at: new Date().toISOString(), message: '', models: [
     m('default', 'claude-opus-5-5', 'Default (recommended)', 'Opus 5.5 · Best for everyday, complex tasks'),
     m('opus', 'claude-opus-5-5', 'Opus 5.5', 'For complex work and everyday tasks'),
@@ -73,13 +74,13 @@ function mockModels() {
     m('sonnet', 'claude-sonnet-5-5', 'Sonnet 5.5', 'Most efficient for simpler tasks'),
     m('haiku', 'claude-haiku-5-5', 'Haiku 5.5', 'Fastest for quick answers'),
     m('claude-fable-5-1', 'claude-fable-5-1', 'Fable 5.1', 'Most capable for your hardest and longest-running tasks'),
-    m('claude-haiku-4-5-20251001', 'claude-haiku-4-5-20251001', 'Haiku 4.5', 'Fastest for quick answers'),
+    m('claude-haiku-4-5-20251001', 'claude-haiku-4-5-20251001', 'Haiku 4.5', 'Fastest for quick answers', []),
     m('claude-sonnet-5', 'claude-sonnet-5', 'Sonnet 5', 'Efficient for routine tasks'),
     m('claude-opus-5', 'claude-opus-5', 'Opus 5', 'Best for everyday, complex tasks'),
     m('claude-fable-5', 'claude-fable-5', 'Fable 5', 'Most capable for your hardest and longest-running tasks'),
     m('claude-opus-4-8', 'claude-opus-4-8', 'Opus 4.8', 'Best for everyday, complex tasks'),
     m('claude-opus-4-7', 'claude-opus-4-7', 'Opus 4.7', 'Best for everyday, complex tasks'),
-    m('claude-opus-4-6', 'claude-opus-4-6', 'Opus 4.6', 'Best for everyday, complex tasks'),
+    m('claude-opus-4-6', 'claude-opus-4-6', 'Opus 4.6', 'Best for everyday, complex tasks', ['low', 'medium', 'high', 'max']),
     m('claude-sonnet-4-6', 'claude-sonnet-4-6', 'Sonnet 4.6', 'Efficient for routine tasks'),
   ] } };
 }
@@ -136,6 +137,10 @@ function fromServer(t, prev, turns) {
     spec: prev ? prev.spec : null,
     _spIx: prev ? prev._spIx : null,
     _spLoading: prev ? prev._spLoading : false,
+    // 신경망 패널이 받아 둔 도면과 기록기 자리
+    nets: prev ? prev.nets : null,
+    nnRecorder: prev ? prev.nnRecorder : '',
+    _nnLoading: prev ? prev._nnLoading : false,
     log: [],
   };
 }
@@ -155,6 +160,8 @@ function savePref(key, value) { try { localStorage.setItem(key, value); } catch 
 
 const ui = {
   cur: null, active: null, term: false, open: new Set(), promptOpen: new Set(), drawer: null,
+  // 탭 화면 대신 연 페이지. 'overseer' 면 헤더의 OVERSEER 라벨로 연 오버시어 페이지, null 이면 탭 화면
+  page: null,
   // /clear 앞 턴까지 펼쳐 보는 탭
   showOld: new Set(),
   theme: pref('overseer.theme', 'future-industry'),
@@ -169,7 +176,7 @@ const ui = {
   autoTerm: null,
   // 모듈 패널: 고정한 모듈, 탭별 펼친 중첩 모듈, 책임 카드 창
   mpPin: null, mpOpen: {}, mpThrow: false,
-  // 좌측 패널(모듈, 스펙)을 접어 띠만 남긴다. 탭과 상관없이 화면 하나에 하나
+  // 좌측 패널(모듈, 스펙, 신경망)을 접어 띠만 남긴다. 탭과 상관없이 화면 하나에 하나
   leftFold: pref('overseer.leftfold', '0') === '1',
   peekDelay: Number(pref('overseer.peek', '0.5')),
   vocabFaint: pref('overseer.vocab', '1') === '1',
@@ -180,7 +187,10 @@ const ui = {
 const $ = sel => document.querySelector(sel);
 // 모바일 화면: 커맨드 패널만 보인다. 조건은 style.css 의 모바일 화면과 같다. 하나를 고치면 다른 쪽도 고친다
 const MOBILE = matchMedia('(max-width: 767px), (pointer: coarse) and (max-height: 500px)');
-const cur = () => sessions.find(s => s.id === ui.cur);
+// 디렉터 세션은 탭 줄에 두지 않고 오버시어 페이지에서만 다룬다. 오버시어 페이지에서는 커맨드 패널이 디렉터 세션을 그린다
+const director = () => sessions.find(s => s.director);
+const tabSessions = () => sessions.filter(s => !s.director);
+const cur = () => (ui.page === 'overseer' ? director() : sessions.find(s => s.id === ui.cur && !s.director));
 const sorted = items => [...items].sort((a, b) => (KIND_ORDER[a.kind] ?? 9) - (KIND_ORDER[b.kind] ?? 9));
 // 턴에서 나오는 값은 세션 객체에 한 번만 만들어 둔다. 탭 알림이 오면 fromServer 가 새 객체를 만들어 저절로 새로 만든다
 function derived(s) {
@@ -497,10 +507,10 @@ function renderTabs() {
   // 사용자를 기다리는 탭이 있으면 브라우저 탭 제목에도 표시한다. 다른 창을 보고 있어도 알 수 있게
   const waiting = sessions.filter(s => s.status === 'attention').length;
   document.title = waiting ? `(${waiting}) 확인 필요 · Overseer` : 'Overseer';
-  $('#tabs').innerHTML = sessions.map(s => {
+  $('#tabs').innerHTML = tabSessions().map(s => {
     const n = allItems(s).filter(i => statusOf(s, i) === 'todo').length;
     const used = usageLines(s);
-    return `<button class="tab ${s.id === ui.cur ? 'on' : ''}" data-tab="${s.id}" title="${esc(s.cwd || s.project)}${s.args ? `\nclaude ${esc(s.args)}` : ''}${used ? `\n\n사용량\n${esc(used)}` : ''}">
+    return `<button class="tab ${!ui.page && s.id === ui.cur ? 'on' : ''}" data-tab="${s.id}" title="${esc(s.cwd || s.project)}${s.args ? `\nclaude ${esc(s.args)}` : ''}${used ? `\n\n사용량\n${esc(used)}` : ''}">
       <span class="dot ${s.status}"></span>${esc(s.project)} <span class="agent">${s.agent}</span>
       ${n ? `<span class="badge">${n}</span>` : ''}${LIVE ? `<span class="tab-x" data-close="${s.id}" title="탭 닫기 (세션 종료)">×</span>` : ''}</button>`;
   }).join('') + `<button class="tab add" data-newtab title="${LIVE ? '새 세션' : '새 세션 (목업)'}">+</button>`;
@@ -799,18 +809,17 @@ function modelButton(s) {
   const list = modelList(s);
   if (!list.length || !s.alive) return '';
   const open = ui.modelMenu === s.id, now = modelCurrent(list, s);
-  // 작업 중에 바꾸면 터미널 입력이 응답과 섞인다. /clear 처럼 잠근다
-  const busy = !!s.running || s.starting || ui.sending === s.id;
+  // 고른 모델은 그 탭에 남고, 쉴 때 그 모델로 이어서 다시 띄운다. 작업 중에 골라도 작업이 끝난 뒤에 바뀐다
   const row = m => `<button type="button" role="menuitemradio" aria-checked="${m === now}" class="${m === now ? 'on' : ''}" data-model-pick="${esc(m.value)}"
-      title="${esc(m.description || '')}"><span>${esc(modelLabel(list, m))}</span><code>/model ${esc(m.value)}</code></button>`;
+      title="${esc(m.description || '')}"><span>${esc(modelLabel(list, m))}</span>${m.value === 'default' ? '' : `<code>--model ${esc(m.value)}</code>`}</button>`;
   const pinned = list.filter(m => !isAlias(m));
   const menu = open ? `<div class="model-menu" role="menu">${list.filter(isAlias).map(row).join('')}${
     pinned.length ? `<div class="mm-group">버전 지정</div>${pinned.map(row).join('')}` : ''}</div>` : '';
   // 첫 응답 전에는 어느 모델인지 모른다
   const label = s.modelPick && now ? modelLabel(list, now) : s.model ? modelName(list, s.model) : '모델';
   const stale = models[s.agent].status !== 'ok' ? `\n목록을 새로 받지 못했다: ${models[s.agent].message || models[s.agent].status}` : '';
-  return `<span class="model-wrap"><button class="model-btn ${open ? 'on' : ''}" data-model-menu ${busy ? 'disabled' : ''}
-    title="모델 교체. 고르면 터미널에 /model 을 쳐 넣는다${busy ? '. 에이전트가 작업 중이라 잠김' : ''}${esc(stale)}">${esc(label)} ▾</button>${menu}</span>`;
+  return `<span class="model-wrap"><button class="model-btn ${open ? 'on' : ''}" data-model-menu
+    title="모델 교체. 고르면 이 탭에만 적용되고, 쉴 때 그 모델로 이어서 다시 띄운다${esc(stale)}">${esc(label)} ▾</button>${menu}</span>`;
 }
 function closeModelMenu() {
   ui.modelMenu = null;
@@ -820,7 +829,7 @@ function closeModelMenu() {
 async function pickModel(s, value) {
   closeModelMenu();
   if (!modelList(s).some(m => m.value === value)) return;
-  // 바뀐 상태(modelPick)는 탭 알림으로 온다. 목업은 화면만 바꾼다
+  // 고른 모델은 그 탭에 남고, 서버가 쉴 때 그 모델로 이어서 다시 띄운다. 바뀐 상태(modelPick)는 탭 알림으로 온다. 목업은 화면만 바꾼다
   if (LIVE) { await api(`/api/tabs/${s.id}/model`, 'POST', { value }); return; }
   s.modelPick = value;
   render();
@@ -914,13 +923,17 @@ async function retireRecord(ref) {
 }
 
 // 화면 본문. html 은 지난 턴 띠와 커맨드 패널, cols 는 지난 턴 기둥들 [{ id, html }] (접혀 있으면 null)
+// 오버시어 페이지에서는 디렉터 세션을 그린다. 지난 턴 흐름과 머리줄의 기록, 모델, 설정 단추는 없다
+// 모델은 디렉터 카드에서 고르고, 기록과 설정 단추가 여는 창은 탭 화면에 있다
 function renderMain(s) {
+  const ov = ui.page === 'overseer';
+  if (!s && ov) return { html: `<div class="empty">디렉터 세션 없음<br><small>${LIVE ? '패널 서버가 켜질 때 디렉터 세션을 띄운다' : 'MOCK / 연결된 세션 아님'}</small></div>`, cols: null };
   if (!s) return { html: `<div class="empty">열린 세션 없음<br><small>위의 + 로 작업 폴더를 골라 claude 를 띄운다</small></div>`, cols: null };
   const bar = extra => `<header class="pane-bar"><span class="pane-name">커맨드 패널</span><span class="pane-info">턴 ${s.turns.length} · 사안 ${allItems(s).length}</span>
       ${extra}
-      ${LIVE ? `<button class="pane-rec ${ui.drawer === 'records' ? 'on' : ''}" data-drawer="records" title="이 프로젝트의 결정 기록과 용어">기록 ${(s.records || []).filter(r => r.status === 'active').length}</button>` : ''}
+      ${ov ? '' : `${LIVE ? `<button class="pane-rec ${ui.drawer === 'records' ? 'on' : ''}" data-drawer="records" title="이 프로젝트의 결정 기록과 용어">기록 ${(s.records || []).filter(r => r.status === 'active').length}</button>` : ''}
       ${modelButton(s)}
-      <button class="pane-gear ${ui.drawer === 'flow' ? 'on' : ''}" data-drawer="flow" title="커맨드 패널 설정">${GEAR}</button></header>`;
+      <button class="pane-gear ${ui.drawer === 'flow' ? 'on' : ''}" data-drawer="flow" title="커맨드 패널 설정">${GEAR}</button>`}</header>`;
   if (!s.turns.length && !(LIVE && s.alive)) {
     const msg = !s.alive ? '세션 꺼짐' : '아직 사안 없음';
     const sub = !LIVE ? 'MOCK / 연결된 세션 아님' : `${s.launch ? `환경: ${esc(s.launch)}<br>` : ''}<button class="primary" data-resume="${s.id}">이어서 띄우기</button>`;
@@ -935,14 +948,15 @@ function renderMain(s) {
   const folded = s.turns.length - shown.length;
   const old = s.turns.some(t => t.session < s.session) && (folded || ui.showOld.has(s.id))
     ? `<button class="pane-rec pane-old ${ui.showOld.has(s.id) ? 'on' : ''}" data-oldturns title="마지막 /clear 앞의 턴">${folded ? `이전 맥락 ${folded}턴 보기` : '이전 맥락 접기'}</button>` : '';
-  const html = `<button class="past-strip ${ui.past ? 'on' : ''}" data-past title="${ui.past ? '지난 턴 접기' : '지난 턴 펼치기'}" ${past.length ? '' : 'disabled'}><span>지난 턴 · ${past.length}</span></button>
+  const strip = ov ? '' : `<button class="past-strip ${ui.past ? 'on' : ''}" data-past title="${ui.past ? '지난 턴 접기' : '지난 턴 펼치기'}" ${past.length ? '' : 'disabled'}><span>지난 턴 · ${past.length}</span></button>`;
+  const html = `${strip}
     <section class="cmd-pane">
       ${bar(old)}
       ${attentionBar(s)}
       ${commandColumn(s, last)}
       ${sendBar(s, fresh)}
     </section>`;
-  return { html, cols: ui.past && past.length ? past.map(t => ({ id: t.id, html: column(s, t, false, 'p') })) : null };
+  return { html, cols: !ov && ui.past && past.length ? past.map(t => ({ id: t.id, html: column(s, t, false, 'p') })) : null };
 }
 
 // 본문을 바꿔 끼운다. 지난 턴 흐름은 같은 탭이면 그대로 두고 글이 바뀐 기둥만 바꾼다
@@ -1079,17 +1093,24 @@ function render({ keepScroll = true } = {}) {
   document.documentElement.dataset.theme = ui.theme;
   if (ui.cur) savePref('overseer.tab', ui.cur);
   renderTabs();
+  placePanes();
   patchMain(renderMain(s), s?.id);
   fitNotes();
-  $('#term').hidden = !ui.term;
+  $('#term').hidden = !ui.term || !s;
   $('#toggle-term').classList.toggle('on', ui.term);
+  // 오버시어 페이지는 탭 화면 자리를 통째로 쓴다. 터미널 단추는 디렉터 세션의 터미널을 연다
+  $('#layout').hidden = !!ui.page;
+  $('#ov-page').hidden = ui.page !== 'overseer';
+  $('#brand').classList.toggle('on', ui.page === 'overseer');
+  $('#toggle-term').hidden = !!ui.page && !s;
+  if (ui.page === 'overseer') renderOverseer();
   if (s || LIVE) renderTerm(s);
   renderDrawer();
 
   const flow = $('#flow');
   // 지난 턴 흐름은 오른쪽이 기준점이라 scrollLeft 0 이 오른쪽 끝(최근)이다
   if (flow) flow.scrollLeft = scroll ?? 0;
-  if (MP.tab !== ui.cur) renderModules();
+  if (MP.tab !== ui.cur || MP.stale) renderModules();
   document.querySelectorAll('.col[data-col]').forEach(c => {
     const saved = cols[c.dataset.col];
     if (!saved) return;
@@ -1100,6 +1121,17 @@ function render({ keepScroll = true } = {}) {
   });
   showFocus();
   paintComments();
+}
+
+// 오버시어 페이지에서는 커맨드 패널(#main)을 디렉터 카드 아래로, 터미널 창을 페이지 오른쪽으로 옮긴다
+// 요소째 옮겨 커맨드 패널과 터미널을 그리는 코드를 그대로 쓴다. 탭 화면으로 돌아가면 제자리로
+function placePanes() {
+  const ov = ui.page === 'overseer';
+  const main = $('#main'), term = $('#term');
+  const home = ov ? ovCmdHost() : $('#layout');
+  if (main.parentElement !== home) { if (ov) home.append(main); else $('#modhost').after(main); }
+  const termHome = ov ? $('#ov-page') : $('#layout');
+  if (term.parentElement !== termHome) termHome.append(term);
 }
 
 // 선택 표시. 화면은 스크롤하지 않고, 이어진 카드만 밝히고 나머지는 흐린다
@@ -1341,6 +1373,8 @@ function unpick() {
 document.addEventListener('keydown', e => {
   // 터미널 창 안의 키는 전부 claude 로 간다. Tab, Esc 도 거기서 쓰인다
   if (e.target.closest?.('#term, dialog')) return;
+  // 오버시어 페이지에서는 디렉터 세션의 카드가 단축키를 받는다. 디렉터 세션이 없으면 Esc(설정창 닫기)만 쓴다
+  if (ui.page && !cur() && e.key !== 'Escape') return;
   // 코멘트 입력칸: Ctrl+Enter 로 마치고 Esc 로 그만둔다. Enter 는 줄바꿈이고, 그 밖의 키는 입력칸이 그대로 받는다
   if (e.target === cmtInput) {
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.shiftKey) { e.preventDefault(); cmtCommit(); }
@@ -1358,7 +1392,8 @@ document.addEventListener('keydown', e => {
       return;
     }
   }
-  if (e.key === 'Tab' && !e.ctrlKey && !e.altKey) {
+  // 오버시어 페이지에는 넘길 탭이 없다
+  if (e.key === 'Tab' && !e.ctrlKey && !e.altKey && !ui.page) {
     e.preventDefault();
     switchTab(e.shiftKey ? -1 : 1);
     return;
@@ -1429,9 +1464,10 @@ document.addEventListener('keydown', e => {
 });
 
 function switchTab(dir) {
-  if (!sessions.length) return;
-  const i = sessions.findIndex(s => s.id === ui.cur);
-  ui.cur = sessions[(i + dir + sessions.length) % sessions.length].id;
+  const list = tabSessions();
+  if (!list.length) return;
+  const i = list.findIndex(s => s.id === ui.cur);
+  ui.cur = list[(i + dir + list.length) % list.length].id;
   ui.active = null;
   render({ keepScroll: false });
 }
@@ -1451,7 +1487,7 @@ function step(dir) {
 }
 
 function act(e) {
-  const t = e.target.closest('[data-unhold],[data-closeheld],[data-retire],[data-perm],[data-open-term],[data-close],[data-newtab],[data-resume],[data-tab],[data-jump],[data-act],[data-choice],[data-chip],[data-toggle],[data-prompt],[data-drawer],[data-fs],[data-peek],[data-oldturns],[data-past],[data-extra-toggle],[data-model-menu],[data-model-pick],#toggle-term,#btn-send,#btn-wrapup,#btn-clear');
+  const t = e.target.closest('[data-unhold],[data-closeheld],[data-retire],[data-perm],[data-open-term],[data-close],[data-newtab],[data-resume],[data-tab],[data-jump],[data-act],[data-choice],[data-chip],[data-toggle],[data-prompt],[data-drawer],[data-fs],[data-peek],[data-oldturns],[data-past],[data-extra-toggle],[data-model-menu],[data-model-pick],#brand,#toggle-term,#btn-send,#btn-wrapup,#btn-clear');
   if (!t) return;
   const s = cur();
   if (t.dataset.unhold) { unhold(t.dataset.unhold); }
@@ -1486,7 +1522,8 @@ function act(e) {
   }
   else if ('modelMenu' in t.dataset) { ui.modelMenu = ui.modelMenu === s.id ? null : s.id; render(); }
   else if (t.dataset.modelPick) { pickModel(s, t.dataset.modelPick); }
-  else if (t.dataset.tab) { ui.cur = t.dataset.tab; ui.active = null; ui.mpPin = null; ui.past = false; ui.unveil.clear(); render({ keepScroll: false }); }
+  else if (t.id === 'brand') { ui.page = 'overseer'; ui.active = null; render({ keepScroll: false }); ovLoad(); }
+  else if (t.dataset.tab) { ui.page = null; ui.cur = t.dataset.tab; ui.active = null; ui.mpPin = null; ui.past = false; ui.unveil.clear(); render({ keepScroll: false }); }
   else if (t.dataset.jump) { e.stopPropagation(); jumpTo(t.dataset.jump); }
   else if ('oldturns' in t.dataset) { ui.showOld.has(s.id) ? ui.showOld.delete(s.id) : ui.showOld.add(s.id); render(); }
   else if (t.dataset.prompt) {
@@ -1910,7 +1947,8 @@ function openNew(s) {
 }
 
 function termSize() {
-  const t = ui.cur && terms[ui.cur];
+  const s = cur();
+  const t = s && terms[s.id];
   return t ? { rows: t.term.rows, cols: t.term.cols } : { rows: 40, cols: 120 };
 }
 
@@ -2035,6 +2073,10 @@ async function openTab() {
   // 한 프로젝트에는 탭 하나. 이미 열린 폴더면 서버가 그 탭을 돌려준다. 그 탭으로 옮기기만 한다
   const existed = before.has(t.id);
   upsert(t);
+  // 디렉터 폴더를 골랐으면 디렉터 세션이 돌려온다. 탭 줄에 두지 않으니 오버시어 페이지로 간다
+  if (t.director) { ui.page = 'overseer'; ui.active = null; render({ keepScroll: false }); ovLoad(); return; }
+  // 오버시어 페이지에서 새 탭을 열었으면 그 탭 화면으로 돌아간다
+  ui.page = null;
   ui.cur = t.id;
   ui.active = null;
   if (existed) { render({ keepScroll: false }); return; }
@@ -2159,7 +2201,7 @@ function removeTab(id) {
   sessions = sessions.filter(s => s.id !== id);
   terms[id]?.dispose();
   delete terms[id];
-  if (ui.cur === id) { ui.cur = sessions[0]?.id ?? null; ui.active = null; ui.mpPin = null; }
+  if (ui.cur === id) { ui.cur = tabSessions()[0]?.id ?? null; ui.active = null; ui.mpPin = null; }
   render({ keepScroll: false });
 }
 
@@ -2185,8 +2227,8 @@ async function refetchTab(id) {
     const res = await fetch('/api/tabs');
     const t = res.ok ? (await res.json()).find(x => x.id === id) : null;
     if (!t || !upsert(t)) return;
-    if (!ui.cur) ui.cur = id;
-    if (id === ui.cur) renderKeepFocus(); else renderTabs();
+    if (!ui.cur && !t.director) ui.cur = id;
+    if (id === cur()?.id) renderKeepFocus(); else renderTabs();
   } catch { /* 다음 알림에서 다시 맞춘다 */ } finally {
     refetching.delete(id);
   }
@@ -2202,15 +2244,18 @@ function listen() {
     if (msg.type === 'closed') { if (sessions.some(s => s.id === msg.id)) removeTab(msg.id); return; }
     if (msg.type === 'modules') { onModulesEvent(msg); return; }
     if (msg.type === 'spec') { onSpecEvent(msg); return; }
+    if (msg.type === 'nets') { onNetsEvent(msg); return; }
     if (msg.type === 'usage') { usage = msg.usage || {}; renderTabs(); return; }
     if (msg.type === 'models') { models = msg.models || {}; if (cur()) renderKeepFocus(); return; }
+    // 디렉터 기록이 바뀌었다(디렉터 세션이 도구로 쓴 것 포함). 오버시어 페이지가 다시 받는다
+    if (msg.type === 'director') { ovLoad(); return; }
     // tab: 전체 상태(예전 서버), tab-delta: 바뀐 턴만 실은 상태
     if (msg.type !== 'tab' && msg.type !== 'tab-delta') return;
     const was = sessions.find(s => s.id === msg.tab.id)?.starting;
     if (!upsert(msg.tab)) return;
     autoFold(msg.tab, was);
-    if (!ui.cur) ui.cur = msg.tab.id;
-    if (msg.tab.id === ui.cur) renderKeepFocus(); else renderTabs();
+    if (!ui.cur && !msg.tab.director) ui.cur = msg.tab.id;
+    if (msg.tab.id === cur()?.id) renderKeepFocus(); else renderTabs();
   };
   ws.onclose = () => setTimeout(listen, 1000);
 }
@@ -2219,7 +2264,7 @@ function listen() {
 function autoFold(t, was) {
   if (ui.autoTerm !== t.id || !was || t.starting) return;
   ui.autoTerm = null;
-  if (t.alive && ui.cur === t.id) ui.term = false;
+  if (t.alive && cur()?.id === t.id) ui.term = false;
 }
 
 // 터미널 창: 탭마다 xterm 하나. 처음 볼 때 만들고 WebSocket 으로 PTY 에 붙인다
@@ -2235,13 +2280,28 @@ function makeTerm(s) {
   const fit = new FitAddon.FitAddon();
   term.loadAddon(fit);
   term.open(host);
-  const ws = new WebSocket(`${WS}//${location.host}/ws/term/${s.id}`);
-  const sendJSON = obj => { if (ws.readyState === 1) ws.send(JSON.stringify(obj)); };
-  ws.onmessage = e => term.write(e.data);
-  ws.onopen = () => sendJSON({ type: 'resize', rows: term.rows, cols: term.cols });
+  const t = {
+    host, term, fit, ws: null, gone: false,
+    dispose() { t.gone = true; if (t.ws) { t.ws.onclose = null; t.ws.close(); } term.dispose(); host.remove(); },
+  };
+  const sendJSON = obj => { if (t.ws?.readyState === 1) t.ws.send(JSON.stringify(obj)); };
+  // 서버를 다시 띄우면 끊긴다. 세션은 보관 프로세스에 남아 있으니 다시 붙고, 서버가 보내는 최근 출력으로 처음부터 다시 그린다
+  let opened = false;
+  const connect = () => {
+    const ws = new WebSocket(`${WS}//${location.host}/ws/term/${s.id}`);
+    t.ws = ws;
+    ws.onmessage = e => term.write(e.data);
+    ws.onopen = () => {
+      if (opened) term.reset();
+      opened = true;
+      sendJSON({ type: 'resize', rows: term.rows, cols: term.cols });
+    };
+    ws.onclose = () => { if (!t.gone) setTimeout(connect, 1500); };
+  };
+  connect();
   term.onData(data => sendJSON({ type: 'input', data }));
   term.onResize(({ rows, cols }) => sendJSON({ type: 'resize', rows, cols }));
-  return { host, term, fit, ws, dispose() { ws.onclose = null; ws.close(); term.dispose(); host.remove(); } };
+  return t;
 }
 
 function showTerm(s) {
@@ -2262,7 +2322,7 @@ function showTerm(s) {
 window.addEventListener('resize', () => {
   fitNotes();
   requestAnimationFrame(paintComments);
-  const t = ui.cur && terms[ui.cur];
+  const t = cur() && terms[cur().id];
   if (t && ui.term && !MOBILE.matches) t.fit.fit();
 });
 // 화면을 돌리거나 창 폭이 바뀌어 모바일 화면을 드나들면 다시 그린다. 지난 턴과 터미널이 따라 바뀐다
@@ -2300,7 +2360,7 @@ async function boot() {
   }
   // 새로고침해도 보던 탭으로 돌아온다
   const last = pref('overseer.tab', '');
-  ui.cur = sessions.some(s => s.id === last) ? last : sessions[0]?.id ?? null;
+  ui.cur = tabSessions().some(s => s.id === last) ? last : tabSessions()[0]?.id ?? null;
   applyFonts();
   render({ keepScroll: false });
   document.fonts?.ready.then(() => { showFocus(); paintComments(); });

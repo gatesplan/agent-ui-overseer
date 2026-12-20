@@ -6,7 +6,9 @@ if TYPE_CHECKING:
     from .hook_installer import HookInstaller as HookInstaller
     from .item_splitter import ItemSplitter as ItemSplitter
     from .map_watcher import MapWatcher as MapWatcher
+    from .pty_link import PtyLink as PtyLink, PtyTerminal as PtyTerminal
     from .pty_session import PtySession as PtySession
+    from .reaction_stats import ReactionStats as ReactionStats
 
 # 층 표면. 이름 -> 모듈 경로. 지연 로드. lnt doc 이 생성한다
 _EXPORTS = {
@@ -14,7 +16,10 @@ _EXPORTS = {
     "HookInstaller": "hook_installer",
     "ItemSplitter": "item_splitter",
     "MapWatcher": "map_watcher",
+    "PtyLink": "pty_link",
     "PtySession": "pty_session",
+    "PtyTerminal": "pty_link",
+    "ReactionStats": "reaction_stats",
 }
 __all__ = list(_EXPORTS)
 

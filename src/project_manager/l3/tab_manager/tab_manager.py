@@ -1,5 +1,6 @@
 import time
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 
 from loguru import logger
@@ -7,6 +8,7 @@ from loguru import logger
 from ...l0.panel_store import PanelStore
 from ...l0.project_key import ProjectKey
 from ...l0.record_store import RecordStore
+from ...l1.pty_link import PtyLink
 from ...l2.agent_tab import AgentTab
 
 SKIP_PERMISSIONS = '--dangerously-skip-permissions'
@@ -14,23 +16,49 @@ SKIP_PERMISSIONS = '--dangerously-skip-permissions'
 RESTART_WAIT = 5.0
 
 
-# 열린 탭 목록. 새 탭을 띄우고, 패널을 다시 켜면 닫지 않은 탭을 꺼진 상태로 되살린다
+# 열린 탭 목록. 새 탭을 띄우고, 패널을 다시 켜면 닫지 않은 탭을 되살린다
+# 탭의 claude 는 보관 프로세스에서 돈다. 되살릴 때 그 프로세스에 떠 있는 세션에는 다시 붙고, 없으면 꺼진 상태로 둔다
 # 한 프로젝트 폴더에는 탭을 하나만 연다. 두 에이전트가 같은 코드와 같은 세션 이력을 함께 고치지 않게 하려는 것
 class TabManager:
     # mcp: 결정 아카이브 조회 MCP 서버 실행 명령 {command, args}. 탭마다 claude 에 붙인다
+    # makers: 따로 만드는 탭 {프로젝트 키: (탭 ID, claude 실행 인자) -> 탭}. 그 폴더의 탭은 복원할 때도 열 때도 이것으로 만든다
+    # link: 보관 프로세스 연결. 탭마다 넘긴다
     def __init__(self, store: PanelStore, captures_dir: Path, claude_args: str = '', records: RecordStore | None = None,
-                 mcp: dict | None = None):
+                 mcp: dict | None = None, makers: dict[str, Callable[[str, str], AgentTab]] | None = None,
+                 link: PtyLink | None = None):
         self.store = store
+        self.link = link
         self.records = records
         self.mcp = mcp
+        self.makers = makers or {}
         self.captures_dir = captures_dir
         self.claude_args = claude_args
         self.tabs: dict[str, AgentTab] = {}
 
-    def restore(self) -> None:
+    # 닫지 않은 탭을 되살리고, 보관 프로세스에 떠 있는 세션에 다시 붙는다. 다시 붙은 탭 ID
+    def restore(self) -> list[str]:
         for row in self.store.open_tabs():
-            self.tabs[row['id']] = AgentTab(row['id'], row['cwd'], row['claude_args'], self.store, self.captures_dir, self.records, self.mcp)
-        logger.info(f"탭 복원: {len(self.tabs)}개")
+            self.tabs[row['id']] = self._make(row['id'], row['cwd'], row['claude_args'])
+        attached = self._attach_all()
+        logger.info(f"탭 복원: {len(self.tabs)}개, 떠 있던 세션에 다시 붙음 {len(attached)}개")
+        return attached
+
+    def _attach_all(self) -> list[str]:
+        if not self.link or not self.tabs:
+            return []
+        try:
+            self.link.connect()
+        except RuntimeError as e:
+            logger.error(f"보관 프로세스에 붙지 못해 탭을 꺼진 상태로 둔다: {e}")
+            return []
+        attached = []
+        for tab in self.tabs.values():
+            try:
+                if tab.attach():
+                    attached.append(tab.id)
+            except RuntimeError as e:
+                logger.error(f"세션에 다시 붙지 못했다: tab={tab.id}, {e}")
+        return attached
 
     # skip_permissions: 권한 확인 없이 띄운다(--dangerously-skip-permissions). 탭 인자로 남아 이어서 띄울 때도 쓴다
     # launch: 프로젝트의 실행 환경 한 줄. None 이면 저장된 것을 그대로 쓴다
@@ -46,12 +74,13 @@ class TabManager:
             return opened
         tab_id = uuid.uuid4().hex[:8]
         args = ' '.join(a for a in (self.claude_args, SKIP_PERMISSIONS if skip_permissions else '') if a)
-        tab = AgentTab(tab_id, str(path), args, self.store, self.captures_dir, self.records, self.mcp)
+        tab = self._make(tab_id, str(path), args)
         if launch is not None:
             tab.set_launch(launch)
         self.store.add_tab(tab_id, str(path), args)
-        tab.start(rows=rows, cols=cols)
+        # 띄우지 못해도 탭은 남는다. 꺼진 탭으로 보이고 이어서 띄울 수 있다
         self.tabs[tab_id] = tab
+        tab.start(rows=rows, cols=cols)
         return tab
 
     # 꺼진 탭을 마지막 세션으로 이어서 띄운다. 기록된 세션이 없으면 새로 띄운다
@@ -79,6 +108,12 @@ class TabManager:
             tab.close()
             self.store.close_tab(tab_id)
 
+    def _make(self, tab_id: str, cwd: str, args: str) -> AgentTab:
+        maker = self.makers.get(ProjectKey.of(cwd))
+        if maker:
+            return maker(tab_id, args)
+        return AgentTab(tab_id, cwd, args, self.store, self.captures_dir, self.records, self.mcp, self.link)
+
     # 그 프로젝트 폴더를 연 탭. 없으면 None
     def find(self, cwd: str) -> AgentTab | None:
         key = ProjectKey.of(cwd)
@@ -91,7 +126,3 @@ class TabManager:
 
     def poll(self) -> list[AgentTab]:
         return [tab for tab in self.tabs.values() if tab.poll()]
-
-    def shutdown(self) -> None:
-        for tab in self.tabs.values():
-            tab.close()

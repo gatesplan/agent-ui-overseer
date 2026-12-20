@@ -1,4 +1,4 @@
-// 스펙 패널: 모듈 패널 자리에서 [모듈 | 스펙] 으로 바꿔 보는 구성요소별 동작 트리
+// 스펙 패널: 모듈 패널 자리에서 [모듈 | 스펙 | 신경망] 으로 바꿔 보는 구성요소별 동작 트리
 // 프로젝트 아래 용어와 구성요소, 구성요소 아래 위에서부터 설명, 용어, 하위 구성요소, 목업, 하는 것, 하지 않는 것. 화면에 보이는 한 줄이 그 항목의 전부다
 // 설명은 그 구성요소가 무엇인지 적는 글이고, 하는 것(기능)은 만들어야 할 동작이다
 // 하는 것 오른쪽에는 그것이 실행되면 이어서 일어나는 일(then)을 "이어서" 줄로 잇는다
@@ -40,9 +40,9 @@ function spSetView(s, view) {
   SP.view[s.id] = view;
   savePref(`overseer.leftview.${mpNorm(s.cwd)}`, view);
 }
-// 두 패널의 머리줄 맨 앞에 같은 단추(접기, 보기 전환)를 둔다
+// 세 패널의 머리줄 맨 앞에 같은 단추(접기, 보기 전환)를 둔다
 function spToggleHTML(view) {
-  return `<button type="button" class="sp-fold" data-left-fold="1" title="좌측 패널 접기" aria-label="좌측 패널 접기">${SP_FOLD_ICON}</button><div class="sp-seg2" role="group" aria-label="왼쪽 패널 보기"><button type="button" class="${view === 'mod' ? 'on' : ''}" data-sp-view="mod">모듈</button><button type="button" class="${view === 'spec' ? 'on' : ''}" data-sp-view="spec">스펙</button></div>`;
+  return `<button type="button" class="sp-fold" data-left-fold="1" title="좌측 패널 접기" aria-label="좌측 패널 접기">${SP_FOLD_ICON}</button><div class="sp-seg2" role="group" aria-label="왼쪽 패널 보기"><button type="button" class="${view === 'mod' ? 'on' : ''}" data-sp-view="mod">모듈</button><button type="button" class="${view === 'spec' ? 'on' : ''}" data-sp-view="spec">스펙</button><button type="button" class="${view === 'nn' ? 'on' : ''}" data-sp-view="nn">신경망</button></div>`;
 }
 
 // 좌측 패널 접기 ----------------------------------------------------------------
@@ -51,7 +51,7 @@ const SP_FOLD_ICON = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none
 const SP_UNFOLD_ICON = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 17l5-5-5-5M6 17l5-5-5-5"/></svg>';
 // 접었을 때 왼쪽 끝에 남는 띠. 누르면 보던 패널로 펼친다
 function spFoldStripHTML(s) {
-  const name = spView(s) === 'spec' ? '스펙 패널' : '모듈 패널';
+  const name = { spec: '스펙 패널', nn: '신경망 패널' }[spView(s)] || '모듈 패널';
   return `<button type="button" class="left-strip" data-left-fold="0" title="${name} 펼치기">${SP_UNFOLD_ICON}<span>${name}</span></button>`;
 }
 function spSetFold(on) {
@@ -85,11 +85,11 @@ function spLoad(s) {
     .catch(() => done({ status: 'error', message: '서버에 닿지 않는다' }));
 }
 
-// 탭 알림 연결이 다시 붙으면 부른다. 서버가 새로 떴으면 받아 둔 스펙(실패 포함)이 낡았고 바뀜 알림 대상에서도 빠졌으니 다시 받는다
+// 탭 알림 연결이 다시 붙으면 부른다. 서버가 새로 떴으면 받아 둔 스펙과 신경망 도면(실패 포함)이 낡았고 바뀜 알림 대상에서도 빠졌으니 다시 받는다
 function spReset() {
-  sessions.forEach(s => { s.spec = null; s._spIx = null; s._spLoading = false; });
+  sessions.forEach(s => { s.spec = null; s._spIx = null; s._spLoading = false; s.nets = null; s._nnLoading = false; });
   const s = cur();
-  if (s && spView(s) === 'spec') renderModules();
+  if (s && spView(s) !== 'mod') renderModules();
 }
 
 // 서버 알림: spec.json 이 바뀌면(생기거나 지워진 것 포함) 같은 폴더를 연 탭 모두에 적용한다

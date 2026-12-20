@@ -142,6 +142,25 @@ def test_prompt_recovers_protocol_when_session_start_failed(tmp_path):
     assert hook.run(prompt, 'tab') == ''
 
 
+# 디렉터 폴더에서 띄운 세션에는 규약 뒤에 디렉터의 목표와 기억을 넣는다. 시작 훅을 놓쳐 입력 때 넣을 때도 같다
+def test_session_in_director_folder_gets_goals_and_memory(tmp_path):
+    from project_manager.l0.director_record import DirectorRecord
+    protocol = tmp_path / 'protocol.md'
+    protocol.write_text('## 규약', encoding='utf-8')
+    director = DirectorRecord(tmp_path / 'director')
+    director.add_memory('value', '속도보다 신뢰성')
+    hook = CaptureHook(tmp_path / 'cap', protocol, director=director)
+    folder = str(tmp_path / 'director')
+
+    out = hook.run({'hook_event_name': 'SessionStart', 'session_id': 's', 'source': 'startup', 'cwd': folder}, 'tab')
+    assert out.startswith('## 규약') and '## 디렉터 목표' in out and '[추구하는 가치] 속도보다 신뢰성' in out
+    out = hook.run({'hook_event_name': 'UserPromptSubmit', 'session_id': 'r', 'prompt': 'x', 'cwd': folder}, 'tab2')
+    assert '## 디렉터 목표' in out
+    # 다른 프로젝트에는 넣지 않는다
+    out = hook.run({'hook_event_name': 'SessionStart', 'session_id': 's', 'source': 'startup', 'cwd': str(tmp_path / 'other')}, 'tab3')
+    assert out == '## 규약'
+
+
 def test_session_numbers_come_from_the_project(tmp_path):
     from project_manager.l0.project_journal import ProjectJournal
     hook = CaptureHook(tmp_path / 'cap')

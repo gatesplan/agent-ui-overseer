@@ -134,6 +134,27 @@ def test_spec_route_and_changes_after_first_read(tmp_path):
     asyncio.run(scenario())
 
 
+# 신경망 패널은 탭 프로젝트의 nnview/ 를 받는다. 그 뒤 도면이 생기거나 바뀌거나 지워지면 알림으로 간다
+def test_nets_route_and_changes_after_first_read(tmp_path):
+    server, project = spec_server(tmp_path)
+    net = {'v': 1, 'name': '망', 'root': '', 'groups': {}, 'nodes': [], 'edges': []}
+
+    async def scenario():
+        match, request = await resolve(server, '/api/tabs/t1/nets')
+        body = json.loads((await match.handler(request)).text)
+        assert body['cwd'] == str(project) and body['nets'] == {'status': 'none'}
+        assert body['recorder'].endswith('nn_record.py')
+        assert server._net_changes([str(project)]) == []
+        (project / 'nnview').mkdir()
+        (project / 'nnview' / 'a.json').write_text(json.dumps(net, ensure_ascii=False), encoding='utf-8')
+        assert server._net_changes([str(project)]) == [(str(project), {'status': 'ok', 'diagrams': [{'file': 'a.json', 'diagram': net}]})]
+        assert server._net_changes([str(project)]) == []
+        (project / 'nnview' / 'a.json').unlink()
+        assert server._net_changes([str(project)]) == [(str(project), {'status': 'none'})]
+
+    asyncio.run(scenario())
+
+
 # 스펙 패널에서 사용자가 고치거나 더한 것은 spec.json 에 쓰고 바뀐 스펙을 돌려준다. 안 되면 까닭을 409 로 알린다
 def test_spec_write_route_edits_and_adds(tmp_path):
     server, project = spec_server(tmp_path)
@@ -228,13 +249,13 @@ class ModelTab:
         self.error = error
         self.values = []
 
-    async def set_model(self, value):
+    def set_model(self, value):
         if self.error:
             raise self.error
         self.values.append(value)
 
 
-# 모델 교체는 CLI 가 알려 준 목록의 값만 탭에 넘긴다. 탭이 작업 중이면 409
+# 모델 교체는 CLI 가 알려 준 목록의 값만 탭에 넘긴다. 탭이 받지 않는 값이면 400
 def test_model_route_passes_only_listed_values(tmp_path):
     server, sent = server_with(tmp_path, FakePlan())
     server.models['claude'] = {'status': 'ok', 'models': [MODEL]}
@@ -256,8 +277,8 @@ def test_model_route_passes_only_listed_values(tmp_path):
         assert (await post('fable'))[0] == 200
         status, body = await post('opus')
         assert status == 400 and '목록에 없는' in body['error']
-        tab.error = RuntimeError('에이전트가 작업 중이다')
-        assert (await post('fable'))[0] == 409
+        tab.error = ValueError('모델 값이 아니다')
+        assert (await post('fable'))[0] == 400
 
     asyncio.run(scenario())
     assert tab.values == ['fable']
@@ -274,3 +295,100 @@ def test_comments_keep_known_fields_only():
     ]
     assert OverseerServer._comments(rows) == {
         '1S-1-1': [{'n': 2, 'start': 4, 'end': 9, 'quote': '새 값', 'before': '가격은 ', 'after': '', 'text': '왜?'}]}
+
+
+# 디렉터 기록: 화면이 그릴 것을 내주고, 모델과 에포트는 CLI 가 알려 준 값만 받는다
+def test_director_routes(tmp_path):
+    server, sent = server_with(tmp_path, FakePlan())
+    server.models['claude'] = {'status': 'ok', 'models': [
+        {'value': 'opus', 'resolvedModel': 'claude-opus-5-5', 'displayName': 'Opus 5.5', 'description': '', 'efforts': ['low', 'high', 'max']},
+        {'value': 'haiku-4-5', 'resolvedModel': 'claude-haiku-4-5', 'displayName': 'Haiku 4.5', 'description': '', 'efforts': []},
+    ]}
+    server.director.add_memory('pos', '좋게 본다')
+
+    async def call(method, path, body=None):
+        request = make_mocked_request(method, path, app=server.app)
+        match = await server.app.router.resolve(request)
+        request._match_info = match
+
+        async def read_json():
+            return body
+        request.json = read_json
+        response = await match.handler(request)
+        return response.status, json.loads(response.text)
+
+    async def scenario():
+        status, body = await call('GET', '/api/director')
+        assert status == 200 and body['memory'][0]['line'] == '좋게 본다'
+        assert body['settings'] == {'model': 'default', 'effort': ''} and len(body['goals']) == 2
+        assert (await call('PUT', '/api/director/settings', {'model': 'opus', 'effort': 'max'})) == (200, {'model': 'opus', 'effort': 'max'})
+        status, body = await call('PUT', '/api/director/settings', {'model': 'fable'})
+        assert status == 400 and '목록에 없는' in body['error']
+        status, body = await call('PUT', '/api/director/settings', {'model': 'opus', 'effort': 'xhigh'})
+        assert status == 400 and 'xhigh' in body['error']
+        # 에포트를 고르지 않는 모델로 바꿔도 고른 에포트는 남겨 둔다. 고르는 모델로 되돌리면 다시 쓴다
+        assert (await call('PUT', '/api/director/settings', {'model': 'haiku-4-5'})) == (200, {'model': 'haiku-4-5', 'effort': 'max'})
+        assert (await call('PUT', '/api/director/settings', {'prompt': '너는 꼼꼼한 디렉터다'}))[0] == 400
+
+    asyncio.run(scenario())
+    assert server.director.settings() == {'model': 'haiku-4-5', 'effort': 'max'}
+
+
+# 디렉터 기록이 바뀌면(디렉터 세션이 도구로 쓴 것 포함) 한 번만 알린다
+def test_director_changes_are_noticed_once(tmp_path):
+    server, sent = server_with(tmp_path, FakePlan())
+    assert server._director_changed() is False
+    server.director.add_experience('그림 시간을 잰다', '화면', '6분')
+    assert server._director_changed() is True
+    assert server._director_changed() is False
+
+
+# 디렉터 세션과 함께 띄운 서버는 디렉터 폴더에 디렉터 탭 하나를 띄운다. 다시 불러도 하나뿐이고, 꺼져 있으면 이어서 띄운다
+# 디렉터 탭이 받는 설정은 고른 모델이 받는 에포트만 남긴다
+def test_director_session_runs_in_the_director_folder(tmp_path, monkeypatch):
+    from project_manager.l2.agent_tab import AgentTab
+    from project_manager.l3.director_tab import DirectorTab
+    started = []
+    monkeypatch.setattr(AgentTab, 'start', lambda self, resume=False, rows=40, cols=120: started.append((self.id, resume)))
+    server = OverseerServer(tmp_path, director_session=True)
+    server._run_director()
+    tab = server.tabs.find(str(tmp_path / 'director'))
+    assert isinstance(tab, DirectorTab) and started == [(tab.id, False)]
+    assert tab.state()['director'] is True
+    server._run_director()
+    assert started[-1] == (tab.id, True) and len(server.tabs.tabs) == 1
+
+    server.models['claude'] = {'status': 'ok', 'models': [
+        {'value': 'opus', 'efforts': ['low', 'high']}, {'value': 'haiku', 'efforts': []}]}
+    server.director.set_settings(model='opus', effort='high')
+    assert tab.settings() == {'model': 'opus', 'effort': 'high'}
+    server.director.set_settings(model='haiku')
+    assert tab.settings() == {'model': 'haiku', 'effort': ''}
+    # 모델 목록을 아직 받지 못했으면 고른 그대로
+    server.models.clear()
+    assert tab.settings() == {'model': 'haiku', 'effort': 'high'}
+
+
+class StaleTab:
+    def __init__(self, tab_id, stale):
+        self.id = tab_id
+        self._stale = stale
+        self.pty = type('Pty', (), {'rows': 30, 'cols': 100})()
+
+    def stale(self):
+        return self._stale
+
+
+# 띄울 설정(고른 모델 등)과 다르게 떠 있는 탭만 쉴 때 이어서 다시 띄우고 알린다
+def test_stale_tabs_are_relaunched(tmp_path):
+    server, sent = server_with(tmp_path, FakePlan())
+    tabs = {'a': StaleTab('a', True), 'b': StaleTab('b', False)}
+    server.tabs.tabs = tabs
+    restarted, announced = [], []
+    server.tabs.restart = lambda tab_id, rows=40, cols=120: restarted.append((tab_id, rows, cols))
+
+    async def announce(tab):
+        announced.append(tab.id)
+    server._announce = announce
+    asyncio.run(server._relaunch_stale())
+    assert restarted == [('a', 30, 100)] and announced == ['a']

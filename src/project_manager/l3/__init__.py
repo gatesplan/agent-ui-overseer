@@ -2,10 +2,12 @@ import importlib
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from .director_tab import DirectorTab as DirectorTab
     from .tab_manager import TabManager as TabManager
 
 # 층 표면. 이름 -> 모듈 경로. 지연 로드. lnt doc 이 생성한다
 _EXPORTS = {
+    "DirectorTab": "director_tab",
     "TabManager": "tab_manager",
 }
 __all__ = list(_EXPORTS)
