@@ -12,6 +12,7 @@ pytest.importorskip('winpty')
 
 from project_manager.l0.director_record import DirectorRecord
 from project_manager.l0.work_ledger import WorkLedger
+from project_manager.l1.claude_code import ClaudeHeadless, ClaudeLaunch
 from project_manager.l1.pty_link import PtyLink
 from project_manager.l2.pty_host import PtyHost
 from project_manager.l3.work_dispatcher import WorkDispatcher
@@ -59,7 +60,7 @@ def world(tmp_path, host):
     claude.write_text(f'@"{sys.executable}" "{FAKE}" %*\r\n', encoding='utf-8')
     (tmp_path / 'chief.md').write_text('치프 규약', encoding='utf-8')
     (tmp_path / 'task.md').write_text('태스크 규약', encoding='utf-8')
-    record = DirectorRecord(data / 'director')
+    record = DirectorRecord(data / 'director', ('low', 'medium', 'high', 'xhigh', 'max'))
     record.add_chief('design', '화면 설계', 'sonnet', 'high')
     ledger = WorkLedger(data / 'work')
     env = {**os.environ, 'FAKE_DIR': str(tmp_path)}
@@ -68,7 +69,8 @@ def world(tmp_path, host):
     def make():
         return WorkDispatcher(ledger, record, PtyLink(data), data, root, env=lambda: dict(env),
                               chief_mcp={'command': 'py', 'args': ['chief_mcp.py']}, overseer_mcp={'command': 'py', 'args': ['o.py']},
-                              chief_protocol=tmp_path / 'chief.md', task_protocol=tmp_path / 'task.md', claude=str(claude))
+                              chief_protocol=tmp_path / 'chief.md', task_protocol=tmp_path / 'task.md',
+                              launch=ClaudeLaunch(str(claude)), headless=ClaudeHeadless())
     return {'make': make, 'ledger': ledger, 'root': root, 'data': data}
 
 
@@ -186,7 +188,7 @@ def test_rested_chief_restarts_fresh_with_earlier_job(world):
 
     w.follow_up('J-1', '색을 바꾼다')
     assert wait(lambda: w.session('chief:design').get('session_id') not in (None, first) and
-                d.agents['chief:design'].log.results, tick=d.tick)
+                d.agents['chief:design'].results(), tick=d.tick)
     text = [e for e in d.agents['chief:design'].log.events if e.get('isReplay')][0]['message']['content']
     assert text.startswith('[디렉터 지시: J-1 이어서]\n색을 바꾼다\n\n[지난 작업 내용]')
     assert 'J-1 지시:\n목업' in text and 'J-1 마지막 보고:\n그렸다' in text

@@ -12,11 +12,9 @@ from ...l0.conda_envs import CondaEnvs
 from ...l0.director_record import DirectorRecord
 from ...l0.install_layout import InstallLayout
 from ...l0.launch_env import LaunchEnv
-from ...l0.model_catalog import ModelCatalog
 from ...l0.module_map import ModuleMap
 from ...l0.nn_diagrams import NnDiagrams
 from ...l0.panel_store import PanelStore
-from ...l0.plan_usage import PlanUsage
 from ...l0.project_finder import ProjectFinder
 from ...l0.project_key import ProjectKey
 from ...l0.project_spec import ProjectSpec
@@ -25,6 +23,7 @@ from ...l0.tab_activity import TabActivity
 from ...l0.work_ledger import WorkLedger
 from ...l1.map_watcher import MapWatcher
 from ...l1.pty_link import PtyLink
+from ...l2.agent_kinds import AgentKinds
 from ...l2.agent_tab import AgentTab
 from ...l3.director_tab import DirectorTab
 from ...l3.tab_manager import TabManager
@@ -48,31 +47,35 @@ class OverseerServer:
                  director_session: bool = False, work_root: str | None = None):
         self.store = PanelStore(data_dir / 'overseer.db')
         self.records = RecordStore()
+        # 에이전트 종류. 디렉터, 치프, 태스크는 기본 종류로 띄운다
+        self.kinds = AgentKinds()
+        main = self.kinds.get()
         # 오버시어 페이지의 디렉터 기록(목표, 기억, 경험, 설정, 치프). 디렉터 세션이 MCP 도구로 쓰면 서명이 바뀌어 화면에 알린다
         # 디렉터 세션은 이 폴더에서 돈다. 탭 줄에는 없고 오버시어 페이지에서만 다룬다
-        self.director = DirectorRecord(data_dir / 'director')
+        self.director = DirectorRecord(data_dir / 'director', main.account.efforts())
         self._director_sig = self.director.signature()
         self.director_session = director_session
         # 결정 아카이브 조회 MCP 서버와 디렉터 도구 MCP 서버. 이 서버와 같은 파이썬으로 띄운다
         self.mcp = {'command': sys.executable, 'args': [str(LAYOUT.mcp_script)]}
         self.director_mcp = {'command': sys.executable, 'args': [str(LAYOUT.director_mcp_script)]}
         self.captures = data_dir / 'captures'
-        # 보관 프로세스 연결. 탭의 claude 터미널은 그 프로세스가 열어 두어 이 서버를 다시 띄워도 끊기지 않는다. 없으면 띄운다
+        # 보관 프로세스 연결. 탭의 CLI 터미널은 그 프로세스가 열어 두어 이 서버를 다시 띄워도 끊기지 않는다. 없으면 띄운다
         self.link = PtyLink(data_dir, PtyLink.host_command(LAYOUT.pty_host_script, data_dir))
         # 디렉터가 치프에게 맡긴 작업과 그 사이의 글. 디렉터·치프의 MCP 프로세스도 이 폴더를 함께 고친다
         self.work = WorkLedger(data_dir / 'work')
         # 패널 탭이 일하는 중인지. 이 서버가 탭 상태를 적고 디렉터·치프의 도구가 읽는다
-        self.activity = TabActivity(data_dir / 'work', self.work.locked)
+        self.activity = TabActivity(data_dir / 'work', self.work.locked, self.kinds.process_names())
         self.tabs = TabManager(self.store, self.captures, claude_args, self.records, self.mcp,
-                               makers={ProjectKey.of(str(self.director.folder)): self._director_tab}, link=self.link)
+                               makers={ProjectKey.of(str(self.director.folder)): self._director_tab}, link=self.link,
+                               kinds=self.kinds)
         self.finder = ProjectFinder(roots=project_roots)
         # 치프와 태스크의 헤드리스 세션. 치프는 프로젝트들이 모인 폴더에서 돈다
         self.dispatcher = WorkDispatcher(
             self.work, self.director, self.link, data_dir, Path(work_root) if work_root else self.finder.default_root(),
-            env=lambda: AgentTab.child_env(dict(os.environ)),
+            env=lambda: AgentTab.child_env(dict(os.environ), main.launch),
             chief_mcp={'command': sys.executable, 'args': [str(LAYOUT.chief_mcp_script)]}, overseer_mcp=self.mcp,
             chief_protocol=LAYOUT.chief_protocol, task_protocol=LAYOUT.task_protocol, records=self.records,
-            options=self._launch_options)
+            options=self._launch_options, launch=main.launch, headless=main.headless)
         self._work_sig = self.work.signature()
         # 모듈 패널의 지도. 화면이 연 프로젝트만 지켜본다
         self.maps = MapWatcher(ModuleMap())
@@ -80,14 +83,13 @@ class OverseerServer:
         self.specs: dict[str, dict] = {}
         # 신경망 패널이 한 번이라도 받은 프로젝트의 도면 서명: {프로젝트 키: {cwd, sig}}. 바뀌면 알린다
         self.nets: dict[str, dict] = {}
-        # 탭 아래 사용량 막대. 계정 단위라 에이전트 종류마다 하나: {'claude': PlanUsage.fetch 결과}
-        self.plan = PlanUsage(env=AgentTab.child_env(dict(os.environ)))
+        # 탭 아래 사용량 막대. 계정 단위라 에이전트 종류마다 하나: {종류 이름: AccountProbe.usage 결과}
         self.usage: dict[str, dict] = {}
         self._usage_task: asyncio.Task | None = None
-        self._usage_again = False
-        # 커맨드 패널 머리줄의 모델 교체 목록. 에이전트 종류마다 하나: {'claude': ModelCatalog.fetch 결과}
+        # 사용량을 다시 받을 에이전트 종류. 받는 중에 생긴 것은 그 받기가 끝난 뒤 한 번 더 받는다
+        self._usage_due: set[str] = set()
+        # 커맨드 패널 머리줄의 모델 교체 목록. 에이전트 종류마다 하나: {종류 이름: AccountProbe.models 결과}
         # CLI 가 업데이트될 때만 바뀌므로 서버가 시작할 때와 새 탭을 띄울 때 받는다
-        self.catalog = ModelCatalog(env=AgentTab.child_env(dict(os.environ)))
         self.models: dict[str, dict] = {}
         self._models_task: asyncio.Task | None = None
         # 탭마다 마지막으로 본 응답 수. 늘면 응답이 끝난 것이라 사용량을 다시 받는다
@@ -107,7 +109,6 @@ class OverseerServer:
             web.get('/api/work/log', self._work_log),
             web.post('/api/work/hold', self._work_hold),
             web.post('/api/work/relaunch', self._work_relaunch),
-            web.post('/api/tabs/{id}/permission', self._permission),
             web.post('/api/tabs/{id}/close-held', self._close_held),
             web.get('/api/tabs', self._list),
             web.post('/api/tabs', self._open),
@@ -150,8 +151,7 @@ class OverseerServer:
         env_roots = [p for p in os.environ.get('OVERSEER_PROJECTS', '').split(os.pathsep) if p.strip()]
         roots = args.projects or env_roots or None
         logger.add(args.data / 'logs' / 'overseer.log', rotation='1 MB', encoding='utf-8')
-        # 자식 claude 의 훅이 권한 결정을 물을 곳(이 서버)과 기록 폴더. child_env 가 환경을 그대로 넘긴다
-        os.environ['OVERSEER_PORT'] = str(args.port)
+        # 자식 CLI 의 훅이 쓸 기록 폴더. child_env 가 환경을 그대로 넘긴다
         os.environ['OVERSEER_DATA'] = str(args.data.resolve())
         server = OverseerServer(args.data, args.claude_args, roots, director_session=not args.no_director,
                                 work_root=args.work_root)
@@ -198,34 +198,34 @@ class OverseerServer:
             await self._announce(tab)
             answers = tab.answers
             if answers > self._answers.get(tab.id, 0):
-                self._check_usage()
+                self._check_usage({tab.agent})
             self._answers[tab.id] = answers
 
-    # 사용량을 다시 받는다. 받는 중이면 끝난 뒤 한 번 더 받는다. 여러 탭의 응답이 겹쳐도 CLI 를 하나만 띄운다
-    def _check_usage(self) -> None:
+    # 사용량을 다시 받는다. agents: 받을 에이전트 종류(응답이 끝난 탭의 종류). None 이면 모든 종류
+    # 받는 중이면 끝난 뒤 한 번 더 받는다. 여러 탭의 응답이 겹쳐도 종류마다 CLI 를 하나만 띄운다
+    def _check_usage(self, agents: set[str] | None = None) -> None:
+        self._usage_due |= agents if agents is not None else {kind.name for kind in self.kinds.all()}
         if self._usage_task and not self._usage_task.done():
-            self._usage_again = True
             return
         self._usage_task = asyncio.create_task(self._fetch_usage())
 
     # 받지 못하면 지난 값을 남기고 실패만 표시한다. 막대가 사라지지 않게
     async def _fetch_usage(self) -> None:
-        while True:
-            self._usage_again = False
-            try:
-                result = await asyncio.to_thread(self.plan.fetch)
-            except Exception as e:
-                logger.exception("사용량 받기 실패")
-                result = {'status': 'error', 'limits': [], 'message': str(e)}
-            last = self.usage.get('claude')
-            if result['status'] != 'ok':
-                logger.info(f"사용량 받기 실패: {result['status']} {result.get('message')}")
-                if last and last.get('limits'):
-                    result = {**last, 'status': result['status'], 'message': result.get('message', '')}
-            self.usage['claude'] = result
+        while self._usage_due:
+            due, self._usage_due = self._usage_due, set()
+            for kind in [k for k in self.kinds.all() if k.name in due]:
+                try:
+                    result = await asyncio.to_thread(kind.account.usage, AgentTab.child_env(dict(os.environ), kind.launch))
+                except Exception as e:
+                    logger.exception("사용량 받기 실패")
+                    result = {'status': 'error', 'limits': [], 'message': str(e)}
+                last = self.usage.get(kind.name)
+                if result['status'] != 'ok':
+                    logger.info(f"사용량 받기 실패: {kind.name} {result['status']} {result.get('message')}")
+                    if last and last.get('limits'):
+                        result = {**last, 'status': result['status'], 'message': result.get('message', '')}
+                self.usage[kind.name] = result
             await self._broadcast({'type': 'usage', 'usage': self.usage})
-            if not self._usage_again:
-                return
 
     # 모델 목록을 다시 받는다. 받는 중이면 그대로 둔다
     def _check_models(self) -> None:
@@ -235,17 +235,18 @@ class OverseerServer:
 
     # 받지 못하면 지난 목록을 남기고 실패만 표시한다
     async def _fetch_models(self) -> None:
-        try:
-            result = await asyncio.to_thread(self.catalog.fetch)
-        except Exception as e:
-            logger.exception("모델 목록 받기 실패")
-            result = {'status': 'error', 'models': [], 'message': str(e)}
-        last = self.models.get('claude')
-        if result['status'] != 'ok':
-            logger.info(f"모델 목록 받기 실패: {result['status']} {result.get('message')}")
-            if last and last.get('models'):
-                result = {**last, 'status': result['status'], 'message': result.get('message', '')}
-        self.models['claude'] = result
+        for kind in self.kinds.all():
+            try:
+                result = await asyncio.to_thread(kind.account.models, AgentTab.child_env(dict(os.environ), kind.launch))
+            except Exception as e:
+                logger.exception("모델 목록 받기 실패")
+                result = {'status': 'error', 'models': [], 'message': str(e)}
+            last = self.models.get(kind.name)
+            if result['status'] != 'ok':
+                logger.info(f"모델 목록 받기 실패: {kind.name} {result['status']} {result.get('message')}")
+                if last and last.get('models'):
+                    result = {**last, 'status': result['status'], 'message': result.get('message', '')}
+            self.models[kind.name] = result
         await self._broadcast({'type': 'models', 'models': self.models})
 
     # 화면이 연 프로젝트의 소스가 바뀌면 모듈 지도를 다시 받아 알린다. 닫힌 탭의 폴더는 그만 본다
@@ -325,8 +326,10 @@ class OverseerServer:
 
     # 디렉터 폴더의 탭을 만든다. 디렉터 설정으로 띄우고 디렉터 도구를 붙인다. 정리 지시는 디렉터 기록을 보고 넣는다
     def _director_tab(self, tab_id: str, args: str) -> DirectorTab:
+        kind = self.kinds.get()
         return DirectorTab(tab_id, str(self.director.folder), args, self.store, self.captures, self._director_launch,
-                           self.records, self.mcp, self.director_mcp, self.link, self.director, self.work)
+                           self.records, self.mcp, self.director_mcp, self.link, self.director, self.work,
+                           agent=kind.name, launch=kind.launch, hooks=kind.hooks)
 
     # 디렉터 세션에 넣을 설정. 고른 모델이 받지 않는 에포트는 뺀다. 모델 목록을 아직 받지 못했으면 고른 그대로
     def _director_launch(self) -> dict:
@@ -334,7 +337,7 @@ class OverseerServer:
 
     # 띄울 설정 {model, effort} 에서 고른 모델이 받지 않는 에포트를 뺀다. 디렉터와 치프가 함께 쓴다
     def _launch_options(self, settings: dict) -> dict:
-        listed = (self.models.get('claude') or {}).get('models') or []
+        listed = (self.models.get(self.kinds.get().name) or {}).get('models') or []
         entry = next((m for m in listed if m['value'] == settings['model']), None)
         levels = entry.get('efforts') if entry else None
         if isinstance(levels, list) and settings['effort'] not in levels:
@@ -420,20 +423,9 @@ class OverseerServer:
     async def _list(self, request: web.Request) -> web.Response:
         return web.json_response([tab.state() for tab in self.tabs.tabs.values()], dumps=lambda o: json.dumps(o, ensure_ascii=False))
 
-    # 훅이 권한 결정을 맡겨도 되는지 묻는다. permissions 가 없는 예전 서버면 훅은 기다리지 않는다
+    # 서버가 떠 있는지. host: 탭 세션을 보관 프로세스에 맡기는 서버다. 재시작 스크립트는 이것을 보고 서버만 다시 띄울지 정한다
     async def _health(self, request: web.Request) -> web.Response:
-        # host: 탭 세션을 보관 프로세스에 맡기는 서버다. 재시작 스크립트는 이것을 보고 서버만 다시 띄울지 정한다
-        return web.json_response({'ok': True, 'permissions': True, 'host': True, 'hostPid': self.link.pid})
-
-    # 화면의 권한 결정: {request_id, behavior: allow | deny | terminal, message}
-    async def _permission(self, request: web.Request) -> web.Response:
-        tab = self._tab(request)
-        body = await request.json()
-        try:
-            tab.decide_permission(body.get('request_id', ''), body.get('behavior', ''), body.get('message', ''))
-        except ValueError as e:
-            return web.json_response({'error': str(e)}, status=400)
-        return web.json_response({'ok': True})
+        return web.json_response({'ok': True, 'host': True, 'hostPid': self.link.pid})
 
     # 보류함에서 닫기: {ids}. 보류 중인 사안을 에이전트에게 보내지 않고 끝낸다
     async def _close_held(self, request: web.Request) -> web.Response:
@@ -462,7 +454,7 @@ class OverseerServer:
         body = await request.json()
         if not isinstance(body, dict):
             return web.json_response({'error': '설정은 {model, effort} 꼴이다'}, status=400)
-        listed = (self.models.get('claude') or {}).get('models') or []
+        listed = (self.models.get(self.kinds.get().name) or {}).get('models') or []
         model = str(body.get('model') or self.director.settings()['model'])
         entry = next((m for m in listed if m['value'] == model), None)
         if listed and entry is None:
@@ -604,12 +596,17 @@ class OverseerServer:
     # 떠 있는 세션은 쉴 때 그 모델로 이어서 다시 띄운다(_relaunch_stale)
     async def _set_model(self, request: web.Request) -> web.Response:
         tab = self._tab(request)
-        value = str((await request.json()).get('value', ''))
-        known = [m['value'] for m in (self.models.get('claude') or {}).get('models') or []]
+        body = await request.json()
+        value = str(body.get('value', ''))
+        # agent: 고른 모델의 에이전트 종류. 다른 종류의 모델을 고르면 그 탭이 그 CLI 로 바뀐다
+        agent = str(body.get('agent') or tab.agent)
+        known = [m['value'] for m in (self.models.get(agent) or {}).get('models') or []]
         if known and value not in known:
             return web.json_response({'error': f'CLI 가 알려 준 모델 목록에 없는 값이다: {value}'}, status=400)
         try:
-            tab.set_model(value)
+            self.tabs.choose_model(tab.id, agent, value)
+        except KeyError:
+            return web.json_response({'error': f'모르는 에이전트 종류다: {agent}'}, status=400)
         except ValueError as e:
             return web.json_response({'error': str(e)}, status=400)
         await self._announce(tab)

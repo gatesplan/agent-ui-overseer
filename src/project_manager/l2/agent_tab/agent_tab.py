@@ -1,5 +1,4 @@
 import asyncio
-import json
 import os
 import re
 import shlex
@@ -8,30 +7,25 @@ from pathlib import Path
 
 from loguru import logger
 
+from ...l0.agent_launch import AgentLaunch
 from ...l0.capture_log import CaptureLog
+from ...l0.hook_dialect import HookDialect
 from ...l0.launch_env import LaunchEnv
 from ...l0.module_map import ModuleMap
 from ...l0.panel_store import PanelStore
-from ...l0.permission_gate import PermissionGate
 from ...l0.project_journal import ProjectJournal
 from ...l0.project_key import ProjectKey
 from ...l0.record_store import RecordStore
-from ...l0.turn_builder import TurnBuilder
+from ...l1.turn_builder import TurnBuilder
 from ...l1.pty_link import PtyLink, PtyTerminal
 
-# 부모가 Claude Code 세션이면 물려받는 표식들. 남아 있으면 자식 세션이 하위 세션으로 떠서 대화 기록 저장이 꺼진다
-SESSION_MARKERS = (
-    'CLAUDECODE', 'CLAUDE_CODE_CHILD_SESSION', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_PID', 'CLAUDE_EFFORT',
-    'CLAUDE_CODE_MESSAGING_SOCKET', 'CLAUDE_CODE_MESSAGING_TOKEN', 'CLAUDE_CODE_SESSION_ATTENDED',
-    'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_EXECPATH', 'AI_AGENT',
-)
 # uv run 이 붙이는 변수. PATH 맨 앞의 가상환경 경로는 child_env 가 따로 뺀다
 UV_RUN_VARS = ('VIRTUAL_ENV', 'UV', 'UV_RUN_RECURSION_DEPTH', '_')
 # 패널이 탭 세션에 넣는 표식. 서버가 패널 탭 안에서 다시 띄워졌으면 그 탭의 값을 물려받는다
 TAB_VARS = ('OVERSEER_TAB', 'OVERSEER_PROJECT')
 # 보존 사안 본문의 대체 대상: `대체: D-3`
 REPLACES = re.compile(r'^대체:\s*([DW]-\d+)', re.M)
-# claude 에 붙이는 결정 아카이브 조회와 스펙 도구 MCP 서버 이름. 도구는 mcp__overseer__records 처럼 보인다
+# 세션에 붙이는 결정 아카이브 조회와 스펙 도구 MCP 서버 이름. 도구는 mcp__overseer__records 처럼 보인다
 MCP_NAME = 'overseer'
 # 보류 사안을 패널에서 끝내는 처리. 에이전트에게는 보내지 않는다
 CLOSE = 'close'
@@ -40,19 +34,33 @@ KEEP_ACTIONS = ('approve', 'answer')
 # 모듈 패널에서 보낸 책임 수정, 새 책임 카드 줄. 책임이 바뀐 모듈을 사용자가 요청한 것인지 가린다
 RESP_LINE = re.compile(r'^\[책임 수정\] (\S+): (.*)$', re.M)
 CARD_LINE = re.compile(r'^\[새 책임 카드\] (?:([^:\n]+): )?(.*?)(?: → .*)?$', re.M)
-# --model 에 넘길 수 있는 값. 별칭(opus)이나 모델 ID(claude-opus-4-8, sonnet[1m]). 실행 인자로 그대로 넘기므로 다른 글자는 받지 않는다
+# 터미널 창 제목을 바꾸는 제어 글(OSC 0, 2). BEL 이나 ESC \ 로 끝난다
+TITLE = re.compile(r'\x1b\][02];([^\x07\x1b]*)(?:\x07|\x1b\\)')
+OSC_START = '\x1b]'
+OSC_ENDS = ('\x07', '\x1b\\')
+# 세션 시작 기록에 에이전트 종류가 적히기 전의 기록은 모두 이 종류의 세션이다
+LEGACY_AGENT = 'claude'
+# --model 에 넘길 수 있는 값. 별칭(opus)이나 모델 ID(claude-opus-4-8, sonnet[1m], gemini-4-neon-high). 실행 인자로 그대로 넘기므로 다른 글자는 받지 않는다
 MODEL_VALUE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._\[\]-]{0,63}$')
 
 
-# 패널 탭 하나. claude 프로세스, 훅 기록, 프로젝트 세션 이력을 묶고 화면에 줄 상태를 만든다
+# 패널 탭 하나. CLI 프로세스, 훅 기록, 프로젝트 세션 이력을 묶고 화면에 줄 상태를 만든다
 # 사안과 결정은 프로젝트 `.overseer/` 의 세션 파일에 쓰고, 보낸 메시지와 초안은 패널 저장소에 둔다
+# CLI 를 띄우는 방법은 launch, 훅 기록의 입력 글 관례는 hooks 로 그 탭의 에이전트 종류(agent)를 따른다
 class AgentTab:
     # records: 프로젝트 결정 아카이브. 승인된 보존 사안을 옮긴다. 없으면 옮기지 않는다
-    # link: 보관 프로세스 연결. claude 터미널은 그 프로세스에 맡겨 서버를 다시 띄워도 끊기지 않는다. 없으면 띄우지 못한다
+    # link: 보관 프로세스 연결. CLI 터미널은 그 프로세스에 맡겨 서버를 다시 띄워도 끊기지 않는다. 없으면 띄우지 못한다
+    # agent: 에이전트 종류 이름. 화면이 사용량과 모델 목록을 이 이름으로 찾는다
     def __init__(self, tab_id: str, cwd: str, claude_args: str, store: PanelStore, captures_dir: Path,
-                 records: RecordStore | None = None, mcp: dict | None = None, link: PtyLink | None = None):
+                 records: RecordStore | None = None, mcp: dict | None = None, link: PtyLink | None = None, *,
+                 agent: str, launch: AgentLaunch, hooks: HookDialect):
         self.id = tab_id
         self.link = link
+        self.agent = agent
+        self.cli = launch
+        self.hooks = hooks
+        # 떠 있는 세션을 띄운 CLI 의 훅 규칙. 에이전트 종류를 바꿔도 다시 띄우기 전까지는 앞 CLI 가 떠 있다
+        self._running_hooks = hooks
         # 결정 아카이브 조회 MCP 서버 실행 명령 {command, args}. 있으면 claude 에 --mcp-config 로 붙인다
         self.mcp = mcp
         self.data_dir = captures_dir.parent
@@ -60,10 +68,16 @@ class AgentTab:
         self.claude_args = claude_args
         self.store = store
         self.log = CaptureLog(captures_dir / f'{tab_id}.jsonl')
-        self.builder = TurnBuilder()
+        self.builder = TurnBuilder(hooks)
         self.pty: PtyTerminal | None = None
         # 터미널 창이 붙어 듣는 출력. 다시 띄워 터미널이 바뀌어도 그대로 이어 붙인다
-        self.listeners: list = []
+        # 터미널 창 제목이 알리는 기다림(띠에 쓸 글). 기다림을 훅으로 알리지 않는 CLI(agy)가 쓴다. 읽기 스레드가 바꾼다
+        self._title_wait: str | None = None
+        # 마지막으로 화면에 알린 창 제목 기다림. poll 이 바뀐 것을 알린다
+        self._title_shown: str | None = None
+        # 출력 조각 끝에서 아직 끝나지 않은 제어 글. 다음 조각과 이어 읽는다
+        self._title_tail = ''
+        self.listeners: list = [self._watch_title]
         self._sending = False
         self._was_alive = False
         # 사용자가 터미널에서 응답한 시점의 기록 위치. 그보다 앞선 확인 알림은 처리된 것으로 본다
@@ -85,7 +99,6 @@ class AgentTab:
         # 쉰 시간을 재는 시계(초). 마지막 활동 시각부터 잰다. 서버를 다시 띄우면 그때부터 다시 잰다
         self.clock = time.monotonic
         self._active_at = self.clock()
-        self.gate = PermissionGate(captures_dir.parent / 'permissions', None)
         self.records = records
         self.project = ProjectKey.of(cwd)
         self.journal = ProjectJournal(self.project)
@@ -99,6 +112,12 @@ class AgentTab:
         if not self.link:
             raise RuntimeError('보관 프로세스 연결이 없어 띄우지 못한다')
         env = self.launch_env(dict(os.environ))
+        self._running_hooks = self.hooks
+        self._title_wait, self._title_tail = None, ''
+        try:
+            self.cli.prepare(Path(self.cwd))
+        except OSError as e:
+            logger.warning(f"띄우기 전 파일 맞추기 실패: tab={self.id}, {e}")
         argv = self.argv(resume)
         self.log.poll()
         self._start_seq = len(self.log.events)
@@ -114,8 +133,13 @@ class AgentTab:
         if not term:
             return False
         self.pty = term
+        # 기다리는 중에 서버를 다시 띄웠으면 보관 프로세스가 남긴 최근 출력의 창 제목으로 되찾는다
+        self._watch_title(term.history())
         self._start_seq = term.meta.get('start_seq')
         self._applied = term.meta.get('applied')
+        # 에이전트 종류를 남기기 전에 띄운 세션은 이 탭의 종류로 떴다
+        if self._applied is not None and 'agent' not in self._applied:
+            self._applied = {**self._applied, 'agent': self.agent}
         self._ack_seq = term.meta.get('ack_seq', -1)
         self._was_alive = True
         logger.info(f"떠 있던 세션에 다시 붙었다: tab={self.id}")
@@ -127,17 +151,18 @@ class AgentTab:
 
     # 탭을 띄울 명령. 프로젝트에 실행 환경 한 줄이 있으면 그 줄을 먼저 실행하는 배치 파일로 띄운다
     def argv(self, resume: bool = False) -> list[str]:
-        claude = ['claude', *shlex.split(self.claude_args), *self._launch_args()]
-        servers = self._mcp_servers()
-        if servers:
-            # 붙인 도구는 권한 확인 없이 쓰게 한다. 패널 도구는 기록을 읽고 스펙만 고친다
-            claude += ['--mcp-config', str(self._mcp_config(servers)), '--allowedTools', *(f'mcp__{name}' for name in servers)]
+        command = [self.cli.command(), *shlex.split(self.claude_args), *self._launch_args()]
+        # 패널 장치(MCP 도구)는 탭마다 그 CLI 방식대로 붙인다. 사용자가 고른 폴더는 신뢰 확인 없이 연다(그 CLI 가 받으면)
+        place = self.data_dir / 'mcp' / self.id
+        command += self.cli.attach(self._mcp_servers(), place)
+        command += self.cli.workspace_args(Path(self.cwd), place)
         session_id = self._build()['session_id']
-        if resume and session_id and self._has_conversation(session_id):
-            claude += ['--resume', session_id]
-        # 실행 환경 한 줄이 있으면 그 줄을 먼저 실행하고 claude 를 띄우는 배치 파일로 띄운다. 그 줄이 실패하면 터미널에 알린다
-        script = self.launch.write_script(self.data_dir / 'launch' / f'{self.id}.cmd', claude)
-        return ['cmd.exe', '/c', str(script)] if script else ['cmd.exe', '/c', *claude]
+        # 다른 CLI 로 바꿨으면 앞 세션은 그 CLI 의 대화라 이어 갈 수 없다. 새 대화로 띄운다
+        if resume and session_id and self._session_agent(session_id) == self.agent and self._has_conversation(session_id):
+            command += self.cli.resume_args(session_id)
+        # 실행 환경 한 줄이 있으면 그 줄을 먼저 실행하고 CLI 를 띄우는 배치 파일로 띄운다. 그 줄이 실패하면 터미널에 알린다
+        script = self.launch.write_script(self.data_dir / 'launch' / f'{self.id}.cmd', command)
+        return ['cmd.exe', '/c', str(script)] if script else ['cmd.exe', '/c', *command]
 
     # 실행 환경 한 줄을 바꾼다. 떠 있는 세션에는 다시 띄울 때 적용된다
     # 배치 파일에 쓸 수 없는 글자(OEM 코드 페이지 밖)가 있으면 ValueError
@@ -156,12 +181,18 @@ class AgentTab:
         return any(e.get('session_id') == session_id and (e.get('event') in ('prompt', 'turn') or (e.get('transcript_rows') or 0) > 0)
                    for e in self.log.events)
 
-    # claude 에 덧붙일 실행 인자: 띄울 설정의 모델과 에포트. 넘긴 설정을 남겨 바뀌었는지 가린다(stale)
+    # 그 세션을 띄운 에이전트 종류. 시작 기록이 없으면 이 탭의 종류로 본다
+    def _session_agent(self, session_id: str) -> str:
+        for e in self.log.events:
+            if e.get('event') == 'session_start' and e.get('session_id') == session_id:
+                return e.get('agent') or LEGACY_AGENT
+        return self.agent
+
+    # CLI 에 덧붙일 실행 인자: 띄울 설정의 모델과 에포트. 넘긴 설정과 에이전트 종류를 남겨 바뀌었는지 가린다(stale)
     def _launch_args(self) -> list[str]:
         want = self._want()
-        self._applied = want
-        args = ['--model', want['model']] if want['model'] != 'default' else []
-        return args + (['--effort', want['effort']] if want['effort'] else [])
+        self._applied = {**want, 'agent': self.agent}
+        return self.cli.model_args(want['model'], want['effort'])
 
     # 붙일 MCP 서버 {이름: 설정}. 패널 도구 서버에는 조회할 프로젝트와 기록 폴더를 서버 환경으로 넘긴다
     def _mcp_servers(self) -> dict[str, dict]:
@@ -170,25 +201,19 @@ class AgentTab:
         return {MCP_NAME: {'type': 'stdio', 'command': self.mcp['command'], 'args': list(self.mcp.get('args', [])),
                            'env': {'OVERSEER_DATA': str(self.data_dir), 'OVERSEER_PROJECT': self.cwd}}}
 
-    # 탭마다 MCP 설정 파일을 쓴다
-    def _mcp_config(self, servers: dict[str, dict]) -> Path:
-        path = self.data_dir / 'mcp' / f'{self.id}.json'
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({'mcpServers': servers}, ensure_ascii=False, indent=2), encoding='utf-8')
-        return path
-
-    # 이 탭의 claude 를 띄울 환경
+    # 이 탭의 CLI 를 띄울 환경
     def launch_env(self, environ: dict[str, str]) -> dict[str, str]:
-        return self.child_env(environ, self.id, self.cwd)
+        return self.child_env(environ, self.cli, self.id, self.cwd)
 
-    # 자식 claude 에 줄 환경. 서버가 물려받은 것 중 자식 세션을 바꿔 놓는 것을 걷어 낸다
-    # - 부모 Claude Code 세션 표식
+    # 자식 CLI 에 줄 환경. 서버가 물려받은 것 중 자식 세션을 바꿔 놓는 것을 걷어 낸다
+    # - 부모 CLI 세션 표식(그 CLI 의 launch 가 가린다)
     # - 서버를 uv run 으로 띄우며 생긴 패널 가상환경. 남으면 자식 세션의 python 이 패널 .venv 로 잡힌다
     # 훅이 탭(OVERSEER_TAB)과 그 프로젝트 폴더(OVERSEER_PROJECT)를 알게 한다
-    # 탭이 없으면(탭 밖에서 띄우는 claude) 서버가 물려받았을 수 있는 탭 표식도 걷어 낸다. 남으면 훅이 남의 탭 기록에 쓴다
+    # 탭이 없으면(탭 밖에서 띄우는 CLI) 서버가 물려받았을 수 있는 탭 표식도 걷어 낸다. 남으면 훅이 남의 탭 기록에 쓴다
     @staticmethod
-    def child_env(environ: dict[str, str], tab_id: str | None = None, project: str | None = None) -> dict[str, str]:
-        env = {k: v for k, v in environ.items() if k.upper() not in SESSION_MARKERS + UV_RUN_VARS + TAB_VARS}
+    def child_env(environ: dict[str, str], launch: AgentLaunch, tab_id: str | None = None,
+                  project: str | None = None) -> dict[str, str]:
+        env = launch.child_env({k: v for k, v in environ.items() if k.upper() not in UV_RUN_VARS + TAB_VARS})
         venv = environ.get('VIRTUAL_ENV')
         if venv:
             scripts = {os.path.normcase(os.path.join(venv, d)) for d in ('Scripts', 'bin')}
@@ -206,9 +231,11 @@ class AgentTab:
 
     # 띄웠는데 아직 시작 기록이 없다. 시작 훅은 폴더 신뢰 같은 시작 확인 창이 닫혀야 불린다
     # 이때 붙여넣으면 입력이 확인 창으로 간다
+    # 시작 훅이 첫 입력 때 불리는 CLI(agy)는 띄운 뒤 알 길이 없어 시작 중으로 보지 않는다. 시작 확인 창은 터미널에서 본다
+    # 떠 있는 세션을 띄운 CLI 의 규칙으로 본다
     @property
     def starting(self) -> bool:
-        if not self.alive or self._start_seq is None:
+        if not self.alive or self._start_seq is None or not self._running_hooks.starts_on_launch():
             return False
         return not any(e.get('event') == 'session_start' for e in self.log.events[self._start_seq:])
 
@@ -236,7 +263,27 @@ class AgentTab:
         if self._was_alive and not self.alive:
             self._was_alive = False
             changed = True
+        wait = self._title_wait
+        if wait != self._title_shown:
+            self._title_shown = wait
+            changed = True
         return changed
+
+    # 읽기 스레드가 터미널 출력마다 부른다. 마지막 창 제목을 떠 있는 CLI 의 규칙으로 읽는다
+    def _watch_title(self, data: str) -> None:
+        text = self._title_tail + data
+        titles = TITLE.findall(text)
+        if titles:
+            self._title_wait = self._running_hooks.terminal_wait(titles[-1])
+        start = text.rfind(OSC_START)
+        rest = text[start:] if start >= 0 else ''
+        self._title_tail = rest if rest and not any(end in rest for end in OSC_ENDS) else ''
+
+    # 창 제목이 알리는 기다림을 확인 알림 모양으로. 훅 기록의 알림과 달리 터미널에서 답해 제목이 바뀌면 내려간다
+    def _title_attention(self) -> dict | None:
+        if not self.alive or self._title_wait is None:
+            return None
+        return {'message': self._title_wait, 'kind': 'terminal_title', 'at': None, 'seq': None}
 
     # comments: {사안 ID: [카드 글의 한 부분에 단 코멘트]}. 결정과 함께 세션 이력에 남긴다
     async def send(self, message: str, decisions: list[tuple[str, str, str]],
@@ -287,14 +334,25 @@ class AgentTab:
         self.store.set_tab_model(self.id, self.model)
         logger.info(f"모델 교체: tab={self.id}, value={value}")
 
+    # 에이전트 종류 교체: 이 탭을 다른 CLI 로 띄운다. 패널을 다시 켜도 그 탭에 남는다
+    # 떠 있는 세션은 쉴 때 서버가 다시 띄운다(stale). 다른 CLI 의 대화는 이어 갈 수 없어 새 대화로 뜬다
+    def set_agent(self, agent: str, launch: AgentLaunch, hooks: HookDialect) -> None:
+        if agent == self.agent:
+            return
+        self.agent, self.cli, self.hooks = agent, launch, hooks
+        self.builder = TurnBuilder(hooks)
+        self._built = None
+        self.store.set_tab_agent(self.id, agent)
+        logger.info(f"에이전트 교체: tab={self.id}, agent={agent}")
+
     # 띄울 설정 {model, effort}. model 'default' 와 effort '' 는 고르지 않은 것이라 실행 인자로 넘기지 않는다
     def _want(self) -> dict:
         return {'model': self.model or 'default', 'effort': ''}
 
-    # 떠 있는 세션이 지금 띄울 설정과 다르게 떴거나 다시 띄우라는 요청을 받았고, 쉬고 있어 다시 띄워도 된다
+    # 떠 있는 세션이 지금 띄울 설정이나 에이전트 종류와 다르게 떴거나 다시 띄우라는 요청을 받았고, 쉬고 있어 다시 띄워도 된다
     # 시작 중이거나 작업 중이거나 사용자 확인을 기다리면 False
     def stale(self) -> bool:
-        changed = self._relaunch or (self._applied is not None and self._want() != self._applied)
+        changed = self._relaunch or (self._applied is not None and {**self._want(), 'agent': self.agent} != self._applied)
         return changed and self._idle()
 
     # 쉴 때 이어서 다시 띄우라고 표시한다. 떠 있지 않으면 False
@@ -319,7 +377,7 @@ class AgentTab:
             return False
         built = self._build()
         attention = built['attention'] and built['attention']['seq'] > self._ack_seq
-        return built['pending'] is None and not built['permission'] and not attention
+        return built['pending'] is None and not attention and self._title_wait is None
 
     # 마지막 응답의 모델 ID. 응답이 없으면 None
     @staticmethod
@@ -407,10 +465,6 @@ class AgentTab:
         return closing
 
     def close(self) -> None:
-        # 결정을 기다리던 권한 훅을 풀어 준다. 안 풀면 훅이 시간이 다 될 때까지 남는다
-        permission = self._build()['permission']
-        if permission:
-            self.gate.decide(permission['request_id'], 'terminal')
         if self.pty:
             self.pty.terminate()
 
@@ -430,11 +484,6 @@ class AgentTab:
                 added.append(self.records.add(self.project, item['tag'], item['title'], item.get('body') or '', decision['note'],
                                               self.id, item['id'], replaces.group(1) if replaces else None))
         return added
-
-    # 화면의 권한 결정. behavior: allow | deny | terminal
-    def decide_permission(self, request_id: str, behavior: str, message: str = '') -> None:
-        logger.info(f"권한 결정 전달: tab={self.id}, request={request_id}, behavior={behavior}")
-        self.gate.decide(request_id, behavior, message)
 
     # 화면에서 작성 중인 처리. state() 의 draft 로 돌아간다
     def save_draft(self, draft: dict) -> None:
@@ -471,17 +520,17 @@ class AgentTab:
         if running is None and self._sending:
             running = (self.store.last_message(self.id) or {}).get('text')
         attention = built['attention'] if built['attention'] and built['attention']['seq'] > self._ack_seq else None
-        permission = built['permission'] if self.alive else None
+        attention = attention or self._title_attention()
         return {
-            'id': self.id, 'project': Path(self.cwd).name, 'cwd': self.cwd, 'agent': 'claude', 'args': self.claude_args,
+            'id': self.id, 'project': Path(self.cwd).name, 'cwd': self.cwd, 'agent': self.agent, 'args': self.claude_args,
             # 프로젝트의 실행 환경 한 줄. 비어 있으면 서버 환경 그대로 띄운다
             'launch': self.launch.command(),
-            'status': self._status(built, running, permission or attention), 'alive': self.alive, 'starting': self.starting,
+            'status': self._status(built, running, attention), 'alive': self.alive, 'starting': self.starting,
             'running': running,
             # 모델 교체 단추: 마지막 응답의 모델 ID, 패널에서 이 탭에 고른 모델(없으면 None)
             'model': self._last_model(built),
             'modelPick': self.model,
-            'permission': permission, 'attention': attention,
+            'attention': attention,
             # 이 프로젝트의 결정 기록과 용어. 대체된 것도 넣는다(카드의 대체 대상 표시)
             'records': self.records.records_in_scope(self.project) if self.records else [],
             'turns': built['turns'], 'session_id': built['session_id'],
@@ -498,7 +547,7 @@ class AgentTab:
     def _status(self, built: dict, running: str | None, waiting_user: dict | None) -> str:
         if not self.alive:
             return 'exited'
-        # 터미널 확인 창이나 권한 결정을 기다리느라 멈춘 상태
+        # 터미널 확인 창(권한 확인 등)에서 사용자를 기다리느라 멈춘 상태
         if waiting_user:
             return 'attention'
         if running is not None:

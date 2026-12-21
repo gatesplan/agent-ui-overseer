@@ -27,8 +27,6 @@ class DirectorRecord:
     # 설정 칸. 이것 말고는 받지 않는다
     OPTIONS = ('model', 'effort')
     DEFAULTS = {'model': 'default', 'effort': ''}
-    # 에포트 단계, 낮은 것부터. 빈 글은 CLI 기본
-    EFFORTS = ('low', 'medium', 'high', 'xhigh', 'max')
     # 경험의 사용자 반응. none 은 뚜렷한 반응이 없던 것으로, 눈에 띄는 문제나 장점 없이 잘 된 것으로 본다
     REACTIONS = {'pos': '긍정 반응', 'neg': '부정 반응', 'none': '반응 없음', 'late': '나중에 반려'}
     # 기억(사용자 경향)의 종류
@@ -39,8 +37,10 @@ class DirectorRecord:
     CHIEF_NAME_MAX = 40
     _BAD_NAME = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
 
-    def __init__(self, folder: str | Path):
+    # efforts: 치프와 디렉터 설정에 받을 에포트 단계(그 세션을 띄울 CLI 의 것), 낮은 것부터. 빈 글은 CLI 기본이라 늘 받는다
+    def __init__(self, folder: str | Path, efforts: tuple[str, ...] = ()):
         self.folder = Path(folder)
+        self.efforts = efforts
 
     # 목표 --------------------------------------------------------------------
 
@@ -220,8 +220,8 @@ class DirectorRecord:
             out['model'] = model
         if 'effort' in options:
             effort = str(options['effort']).strip()
-            if effort and effort not in self.EFFORTS:
-                raise ValueError(f'모르는 에포트다: {effort}. {", ".join(self.EFFORTS)} 중 하나')
+            if effort and effort not in self.efforts:
+                raise ValueError(f'모르는 에포트다: {effort}. {", ".join(self.efforts)} 중 하나')
             out['effort'] = effort
         return out
 

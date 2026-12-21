@@ -3,6 +3,7 @@ import json
 
 from project_manager.l0.director_record import DirectorRecord
 from project_manager.l0.panel_store import PanelStore
+from project_manager.l1.claude_code import ClaudeHooks, ClaudeLaunch
 from project_manager.l3.director_tab import DirectorTab
 
 MCP = {'command': 'py', 'args': ['overseer_mcp.py']}
@@ -30,7 +31,8 @@ def make(tmp_path, settings, rows=(), record=None):
     captures.mkdir()
     (captures / 'd.jsonl').write_text(''.join(json.dumps(r, ensure_ascii=False) + '\n' for r in rows), encoding='utf-8')
     return DirectorTab('d', str(folder), '--x', PanelStore(tmp_path / 'o.db'), captures,
-                       settings=lambda: dict(settings), mcp=MCP, director_mcp=DIRECTOR_MCP, record=record)
+                       settings=lambda: dict(settings), mcp=MCP, director_mcp=DIRECTOR_MCP, record=record,
+                       agent='claude', launch=ClaudeLaunch(), hooks=ClaudeHooks())
 
 
 def started(tab, now):

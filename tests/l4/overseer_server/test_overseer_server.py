@@ -1,4 +1,5 @@
 import asyncio
+import dataclasses
 import json
 import os
 from pathlib import Path
@@ -12,26 +13,31 @@ from project_manager.l4.overseer_server import OverseerServer
 ROW = {'kind': 'weekly_all', 'label': '주간 전체', 'percent': 76.0, 'resets_at': None, 'severity': 'warning'}
 
 
-# 정해 둔 결과를 차례로 내는 가짜 사용량 조회. 부른 횟수를 센다
+# 정해 둔 결과를 차례로 내는 가짜 계정 조회(사용량, 모델 목록). 부른 횟수를 센다
 class FakePlan:
     def __init__(self, *results):
         self.results = list(results)
         self.calls = 0
 
-    def fetch(self):
+    def usage(self, env=None):
         self.calls += 1
         return self.results.pop(0)
+
+    models = usage
 
 
 class FakeTab:
     def __init__(self, tab_id, answers):
         self.id = tab_id
         self.answers = answers
+        self.agent = 'claude'
 
 
 def server_with(tmp_path, plan):
     server = OverseerServer(tmp_path)
-    server.plan = plan
+    kind = server.kinds.get()
+    # 다른 종류는 빼서 시험이 진짜 CLI 를 띄우지 않게 한다
+    server.kinds._kinds = {kind.name: dataclasses.replace(kind, account=plan)}
     sent = []
 
     async def broadcast(message):
@@ -224,9 +230,9 @@ MODEL = {'value': 'fable', 'resolvedModel': 'claude-fable-5-2', 'displayName': '
 
 # 모델 목록은 받는 대로 알린다. 받지 못하면 지난 목록을 남기고 실패만 표시한다
 def test_models_fetch_announces_and_failure_keeps_last_list(tmp_path):
-    server, sent = server_with(tmp_path, FakePlan())
-    server.catalog = FakePlan({'status': 'ok', 'models': [MODEL], 'at': 't1', 'message': ''},
-                              {'status': 'error', 'models': [], 'at': 't2', 'message': '시간 초과'})
+    catalog = FakePlan({'status': 'ok', 'models': [MODEL], 'at': 't1', 'message': ''},
+                       {'status': 'error', 'models': [], 'at': 't2', 'message': '시간 초과'})
+    server, sent = server_with(tmp_path, catalog)
 
     async def scenario():
         server._check_models()
@@ -237,13 +243,14 @@ def test_models_fetch_announces_and_failure_keeps_last_list(tmp_path):
         await server._models_task
 
     asyncio.run(scenario())
-    assert server.catalog.calls == 2
+    assert catalog.calls == 2
     assert [m['type'] for m in sent] == ['models', 'models']
     assert server.models['claude'] == {'status': 'error', 'models': [MODEL], 'at': 't1', 'message': '시간 초과'}
 
 
 class ModelTab:
     id = 't1'
+    agent = 'claude'
 
     def __init__(self, error=None):
         self.error = error
@@ -256,19 +263,27 @@ class ModelTab:
 
 
 # 모델 교체는 CLI 가 알려 준 목록의 값만 탭에 넘긴다. 탭이 받지 않는 값이면 400
+# 다른 에이전트 종류의 모델이면 그 종류의 목록에서 찾고 종류와 함께 넘긴다
 def test_model_route_passes_only_listed_values(tmp_path):
     server, sent = server_with(tmp_path, FakePlan())
     server.models['claude'] = {'status': 'ok', 'models': [MODEL]}
+    server.models['agy'] = {'status': 'ok', 'models': [{**MODEL, 'value': 'gemini-4-neon-high'}]}
     tab = ModelTab()
     server._tab = lambda request: tab
+    chosen = []
 
-    async def post(value):
+    def choose(tab_id, agent, value):
+        tab.set_model(value)
+        chosen.append((tab_id, agent, value))
+    server.tabs.choose_model = choose
+
+    async def post(value, agent=None):
         request = make_mocked_request('POST', '/api/tabs/t1/model', app=server.app)
         match = await server.app.router.resolve(request)
         request._match_info = match
 
         async def read_json():
-            return {'value': value}
+            return {'value': value, **({'agent': agent} if agent else {})}
         request.json = read_json
         response = await match.handler(request)
         return response.status, json.loads(response.text)
@@ -277,11 +292,14 @@ def test_model_route_passes_only_listed_values(tmp_path):
         assert (await post('fable'))[0] == 200
         status, body = await post('opus')
         assert status == 400 and '목록에 없는' in body['error']
+        assert (await post('gemini-4-neon-high'))[0] == 400
+        assert (await post('gemini-4-neon-high', 'agy'))[0] == 200
         tab.error = ValueError('모델 값이 아니다')
         assert (await post('fable'))[0] == 400
 
     asyncio.run(scenario())
-    assert tab.values == ['fable']
+    assert tab.values == ['fable', 'gemini-4-neon-high']
+    assert chosen == [('t1', 'claude', 'fable'), ('t1', 'agy', 'gemini-4-neon-high')]
 
 
 # 결정에 딸린 코멘트는 화면이 쓰는 칸만 남긴다. 글이 빈 코멘트와 코멘트 없는 결정은 뺀다

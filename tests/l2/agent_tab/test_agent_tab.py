@@ -8,7 +8,11 @@ from project_manager.l0.panel_store import PanelStore
 from project_manager.l0.project_journal import ProjectJournal
 from project_manager.l0.project_key import ProjectKey
 from project_manager.l0.record_store import RecordStore
+from project_manager.l1.antigravity_cli import AgyHooks, AgyLaunch
+from project_manager.l1.claude_code import ClaudeHooks, ClaudeLaunch
 from project_manager.l2.agent_tab import AgentTab
+
+CLAUDE = {'agent': 'claude', 'launch': ClaudeLaunch(), 'hooks': ClaudeHooks()}
 
 
 def test_child_env_drops_session_markers_and_uv_venv():
@@ -20,7 +24,7 @@ def test_child_env_drops_session_markers_and_uv_venv():
         'CLAUDECODE': '1', 'CLAUDE_CODE_CHILD_SESSION': '1',
         'CONDA_DEFAULT_ENV': 'py310', 'HOME': 'h',
     }
-    env = AgentTab.child_env(environ, 'tab1', 'C:\\p')
+    env = AgentTab.child_env(environ, ClaudeLaunch(), 'tab1', 'C:\\p')
     assert env['PATH'].split(os.pathsep) == [conda, os.path.join('C:\\', 'Windows')]
     for key in ('VIRTUAL_ENV', 'UV', 'UV_RUN_RECURSION_DEPTH', 'CLAUDECODE', 'CLAUDE_CODE_CHILD_SESSION'):
         assert key not in env
@@ -31,7 +35,7 @@ def test_child_env_drops_session_markers_and_uv_venv():
 
 
 def test_child_env_without_venv_keeps_path():
-    env = AgentTab.child_env({'PATH': 'a;b'}, 't')
+    env = AgentTab.child_env({'PATH': 'a;b'}, ClaudeLaunch(), 't')
     assert env['PATH'] == 'a;b'
     assert 'OVERSEER_PROJECT' not in env
 
@@ -39,10 +43,10 @@ def test_child_env_without_venv_keeps_path():
 # 패널 탭 안에서 다시 띄운 서버는 그 탭의 표식을 물려받는다. 탭 밖에서 띄우는 claude 에는 넘기지 않는다
 def test_child_env_without_tab_drops_inherited_tab_marks():
     environ = {'PATH': 'a', 'OVERSEER_TAB': 'old', 'OVERSEER_PROJECT': 'C:\\old', 'OVERSEER_PORT': '47310'}
-    env = AgentTab.child_env(environ)
+    env = AgentTab.child_env(environ, ClaudeLaunch())
     assert 'OVERSEER_TAB' not in env and 'OVERSEER_PROJECT' not in env
     assert env['OVERSEER_PORT'] == '47310'
-    assert AgentTab.child_env(environ, 'new')['OVERSEER_TAB'] == 'new'
+    assert AgentTab.child_env(environ, ClaudeLaunch(), 'new')['OVERSEER_TAB'] == 'new'
 
 
 # 탭 't' 가 프로젝트에서 세션 1 을 받고, 응답(turns)이 온 캡처 기록
@@ -86,7 +90,7 @@ def append(captures, *rows):
 # 활동은 새 훅 기록(입력, 응답 끝 등), 보내기, 터미널 입력(touch), 초안 저장. 입력을 기다린다는 알림은 활동이 아니다
 def test_quiet_counts_from_the_last_activity(tmp_path):
     captures, project, store = setup(tmp_path, [{'kind': '보고', 'title': '가', 'body': ''}])
-    tab = AgentTab('t', project, '', store, captures)
+    tab = AgentTab('t', project, '', store, captures, **CLAUDE)
     now = [100.0]
     tab.clock = lambda: now[0]
     tab.touch()
@@ -119,7 +123,7 @@ def test_quiet_counts_from_the_last_activity(tmp_path):
 
 def test_turns_and_decisions_go_to_the_project_journal(tmp_path):
     captures, project, store = setup(tmp_path, [{'kind': '제안', 'title': '가', 'body': ''}])
-    tab = AgentTab('t', project, '', store, captures)
+    tab = AgentTab('t', project, '', store, captures, **CLAUDE)
     journal = ProjectJournal(ProjectKey.of(project))
     assert [t['id'] for t in journal.turns(1)] == ['1S-1']
     tab.pty = FakePty()
@@ -136,7 +140,7 @@ def test_turns_of_a_session_this_tab_did_not_open_are_not_written(tmp_path):
     with (captures / 't.jsonl').open('a', encoding='utf-8') as f:
         f.write(json.dumps({'event': 'session_start', 'session_id': 's2', 'source': 'clear'}) + '\n')
         f.write(json.dumps({'event': 'turn', 'session_id': 's2', 'text': 'y', 'items': [{'kind': '보고', 'title': '나', 'body': ''}]}) + '\n')
-    AgentTab('t', project, '', store, captures)
+    AgentTab('t', project, '', store, captures, **CLAUDE)
     assert ProjectJournal(ProjectKey.of(project)).turns(2) == []
 
 
@@ -151,7 +155,7 @@ def test_sync_records_moves_approved_keep_items_once(tmp_path):
     captures, project, store = setup(tmp_path, items)
     journal = ProjectJournal(ProjectKey.of(project))
     journal.add_decisions([('1S-1-1', 'approve', ''), ('1S-1-2', 'answer', '카드와 섞지 말 것'), ('1S-1-3', 'reject', '아님'), ('1S-1-4', 'approve', '')])
-    tab = AgentTab('t', project, '', store, captures, RecordStore())
+    tab = AgentTab('t', project, '', store, captures, RecordStore(), **CLAUDE)
     assert [(r['ref'], r['text'], r['note']) for r in tab.state()['records']] == [('D-1', '가격은 새 값으로', ''), ('W-1', '사안: 결정 단위', '카드와 섞지 말 것')]
 
     journal.add_decisions([('1S-1-5', 'approve', '')])
@@ -167,7 +171,7 @@ def test_close_held_and_takeover_of_held_item(tmp_path):
     turn1 = [{'kind': '제안', 'title': '전역 상태 분리', 'body': ''}, {'kind': '질문', 'title': '로그 위치', 'body': ''}]
     turn2 = [{'kind': '제안', 'title': '전역 상태 분리, 범위 줄여서', 'body': '', 'parent': '1S-1-1'}]
     captures, project, store = setup(tmp_path, turn1, turn2)
-    tab = AgentTab('t', project, '', store, captures)
+    tab = AgentTab('t', project, '', store, captures, **CLAUDE)
     tab.journal.add_decisions([('1S-1-1', 'hold', ''), ('1S-1-2', 'hold', '')])
     assert tab.held() == {'1S-1-1', '1S-1-2'}
 
@@ -187,7 +191,7 @@ def test_clear_saves_decisions_locally_holds_rest_and_types_clear(tmp_path):
              {'kind': '제안', 'tag': 'W', 'title': '판: 게시 시각 번호', 'body': ''},
              {'kind': '제안', 'title': '/clear 권함', 'body': ''}]
     captures, project, store = setup(tmp_path, items)
-    tab = AgentTab('t', project, '', store, captures, RecordStore())
+    tab = AgentTab('t', project, '', store, captures, RecordStore(), **CLAUDE)
     tab.pty = FakePty()
     held = asyncio.run(tab.clear([('1S-1-1', 'approve', ''), ('1S-1-3', 'approve', '')]))
     # 처리하지 않은 사안은 보류로 넘긴다
@@ -202,7 +206,7 @@ def test_clear_saves_decisions_locally_holds_rest_and_types_clear(tmp_path):
 
 def test_note_map_records_responsibility_changes_and_user_requests(tmp_path):
     captures, project, store = setup(tmp_path, [{'kind': '보고', 'title': '가', 'body': ''}])
-    tab = AgentTab('t', project, '', store, captures)
+    tab = AgentTab('t', project, '', store, captures, **CLAUDE)
 
     def result(**resp):
         return {'status': 'ok', 'map': {'modules': [{'name': k.replace('_', '.', 1), 'responsibility': v} for k, v in resp.items()]}}
@@ -226,7 +230,7 @@ def test_note_map_records_responsibility_changes_and_user_requests(tmp_path):
 
 def test_note_map_keys_modules_by_package_when_several_packages_have_maps(tmp_path):
     captures, project, store = setup(tmp_path, [{'kind': '보고', 'title': '가', 'body': ''}])
-    tab = AgentTab('t', project, '', store, captures)
+    tab = AgentTab('t', project, '', store, captures, **CLAUDE)
 
     def result(engine, harness):
         pkg = lambda name, mods: {'package': name, 'modules': [{'name': k, 'responsibility': v} for k, v in mods.items()]}
@@ -241,7 +245,7 @@ def test_note_map_keys_modules_by_package_when_several_packages_have_maps(tmp_pa
 
 def test_argv_runs_launch_line_first_through_a_batch_file(tmp_path):
     captures, project, store = setup(tmp_path, [])
-    tab = AgentTab('t', project, '--x', store, captures)
+    tab = AgentTab('t', project, '--x', store, captures, **CLAUDE)
     # 실행 환경이 없으면 지금처럼 바로 claude. 이어서 띄우면 마지막 세션을 붙인다
     assert tab.argv() == ['cmd.exe', '/c', 'claude', '--x']
     assert tab.argv(resume=True) == ['cmd.exe', '/c', 'claude', '--x', '--resume', 's']
@@ -262,7 +266,7 @@ def test_argv_runs_launch_line_first_through_a_batch_file(tmp_path):
 # 대화가 하나도 없는 세션(첫 입력 전, /clear 직후)은 이어서 띄울 수 없다. CLI 가 대화를 찾지 못하고 꺼진다. 그때는 새로 띄운다
 def test_resume_only_a_session_with_conversation(tmp_path):
     captures, project, store = setup(tmp_path)
-    tab = AgentTab('t', project, '', store, captures)
+    tab = AgentTab('t', project, '', store, captures, **CLAUDE)
     assert '--resume' not in tab.argv(resume=True)
     with (captures / 't.jsonl').open('a', encoding='utf-8') as f:
         f.write(json.dumps({'event': 'prompt', 'session_id': 's', 'prompt': '첫 입력'}, ensure_ascii=False) + '\n')
@@ -278,7 +282,7 @@ def test_resume_only_a_session_with_conversation(tmp_path):
 @pytest.mark.skipif(os.name != 'nt', reason='OEM 코드 페이지는 Windows 에만 있다')
 def test_set_launch_rejects_characters_cmd_cannot_read(tmp_path):
     captures, project, store = setup(tmp_path)
-    tab = AgentTab('t', project, '', store, captures)
+    tab = AgentTab('t', project, '', store, captures, **CLAUDE)
     with pytest.raises(ValueError):
         tab.set_launch('echo \U0001F600')
     assert tab.state()['launch'] == ''
@@ -287,7 +291,7 @@ def test_set_launch_rejects_characters_cmd_cannot_read(tmp_path):
 def test_starting_until_session_start_after_launch_blocks_send(tmp_path):
     captures, project, store = setup(tmp_path)
     log = captures / 't.jsonl'
-    tab = AgentTab('t', project, '', store, captures)
+    tab = AgentTab('t', project, '', store, captures, **CLAUDE)
 
     # 띄우기 전(복원 직후)은 시작 중이 아니다
     tab.pty = FakePty()
@@ -311,7 +315,7 @@ def test_starting_until_session_start_after_launch_blocks_send(tmp_path):
 
 def test_delta_carries_turns_from_the_last_announced_one(tmp_path):
     captures, project, store = setup(tmp_path, [{'kind': '보고', 'title': '가', 'body': ''}], [{'kind': '보고', 'title': '나', 'body': ''}])
-    tab = AgentTab('t', project, '', store, captures)
+    tab = AgentTab('t', project, '', store, captures, **CLAUDE)
     first = tab.delta()
     assert (first['turnsFrom'], first['turnsBefore'], [t['id'] for t in first['turns']]) == (0, None, ['1S-1', '1S-2'])
     assert first['draft'] is None and tab.state()['draft'] == {}
@@ -329,7 +333,7 @@ def test_delta_carries_turns_from_the_last_announced_one(tmp_path):
 # 응답 수는 턴 끝 기록 수다. 입력만 붙으면 그대로, 응답이 붙으면 는다(서버가 사용량을 다시 받는 신호)
 def test_answers_count_turn_ends(tmp_path):
     captures, project, store = setup(tmp_path, [{'kind': '보고', 'title': '가', 'body': ''}])
-    tab = AgentTab('t', project, '', store, captures)
+    tab = AgentTab('t', project, '', store, captures, **CLAUDE)
     assert tab.answers == 1
     with (captures / 't.jsonl').open('a', encoding='utf-8') as f:
         f.write(json.dumps({'event': 'prompt', 'session_id': 's', 'prompt': '다음'}) + '\n')
@@ -348,7 +352,7 @@ def test_set_model_keeps_choice_for_the_next_launch_of_this_tab(tmp_path):
     log = captures / 't.jsonl'
     with log.open('a', encoding='utf-8') as f:
         f.write(json.dumps({'event': 'turn', 'session_id': 's', 'text': 'y', 'items': [], 'usage': {'model': 'claude-opus-5-5', 'calls': 1}}) + '\n')
-    tab = AgentTab('t', project, '--x', store, captures)
+    tab = AgentTab('t', project, '--x', store, captures, **CLAUDE)
     tab.pty = FakePty()
     assert (tab.state()['model'], tab.state()['modelPick']) == ('claude-opus-5-5', None)
 
@@ -378,7 +382,7 @@ def test_set_model_keeps_choice_for_the_next_launch_of_this_tab(tmp_path):
     assert tab.stale() is True
 
     # 고른 모델은 패널을 다시 켜도 그 탭에 남는다
-    assert AgentTab('t', project, '', store, captures).state()['modelPick'] == 'opus'
+    assert AgentTab('t', project, '', store, captures, **CLAUDE).state()['modelPick'] == 'opus'
     tab.set_model('default')
     assert tab.state()['modelPick'] is None
     assert '--model' not in tab.argv()
@@ -387,10 +391,112 @@ def test_set_model_keeps_choice_for_the_next_launch_of_this_tab(tmp_path):
 # 카드 글에 단 코멘트는 결정과 함께 남아 화면 상태의 sent 로 돌아간다. 답변 카드가 그 문단과 코멘트를 다시 보여 준다
 def test_comments_sent_with_decisions_come_back_in_state(tmp_path):
     captures, project, store = setup(tmp_path, [{'kind': '제안', 'title': '가', 'body': ''}, {'kind': '보고', 'title': '나', 'body': ''}])
-    tab = AgentTab('t', project, '', store, captures)
+    tab = AgentTab('t', project, '', store, captures, **CLAUDE)
     tab.pty = FakePty()
     comment = {'n': 1, 'start': 0, 'end': 2, 'quote': '가격', 'before': '', 'after': '은 새 값', 'text': '왜?'}
     asyncio.run(tab.send('보낸 말', [('1S-1-1', 'comment', ''), ('1S-1-2', 'confirm', '')], {'1S-1-1': [comment]}))
     sent = tab.state()['sent']
     assert (sent['1S-1-1']['action'], sent['1S-1-1']['comments']) == ('comment', [comment])
     assert 'comments' not in sent['1S-1-2']
+
+
+# 다른 CLI 의 모델을 고르면 그 탭이 그 CLI 로 바뀐다. 쉴 때 다시 띄우고, 앞 세션은 다른 CLI 의 대화라 이어 가지 않는다
+# 그 CLI 의 세션이 생기면 그 대화로 이어서 띄운다. 고른 종류는 패널을 다시 켜도 남는다
+def test_switching_agent_relaunches_as_a_new_conversation_of_that_cli(tmp_path):
+    captures, project, store = setup(tmp_path, [{'kind': '보고', 'title': '가', 'body': ''}])
+    log = captures / 't.jsonl'
+    with log.open('a', encoding='utf-8') as f:
+        f.write(json.dumps({'event': 'prompt', 'session_id': 's', 'prompt': '첫 입력'}, ensure_ascii=False) + '\n')
+        f.write(json.dumps({'event': 'turn', 'session_id': 's', 'text': 'y', 'items': []}) + '\n')
+    tab = AgentTab('t', project, '--dangerously-skip-permissions', store, captures, **CLAUDE)
+    tab.pty = FakePty()
+    assert tab.argv(resume=True)[-2:] == ['--resume', 's']
+    assert tab.stale() is False
+
+    agy = AgyLaunch('agy', ['py', 'hook.py', '--agent', 'agy'], home=tmp_path / 'home')
+    tab.set_model('gemini-4-neon-high')
+    tab.set_agent('agy', agy, AgyHooks())
+    assert tab.stale() is True
+    command = tab.argv(resume=True)
+    assert command[2:6] == ['agy', '--dangerously-skip-permissions', '--model', 'gemini-4-neon-high']
+    assert '--conversation' not in command and '--resume' not in command
+    assert tab.state()['agent'] == 'agy'
+    # 시작 훅이 첫 입력 때 불리는 CLI 는 띄운 뒤 시작 중으로 보지 않는다(start 가 하는 것을 그대로 해 agy 로 다시 띄운 것으로 친다)
+    tab._start_seq, tab._running_hooks = len(tab.log.events), tab.hooks
+    assert tab.starting is False
+
+    with log.open('a', encoding='utf-8') as f:
+        f.write(json.dumps({'event': 'session_start', 'session_id': 'c1', 'agent': 'agy', 'session': 2}) + '\n')
+        f.write(json.dumps({'event': 'prompt', 'session_id': 'c1', 'prompt': '다음'}, ensure_ascii=False) + '\n')
+    tab.poll()
+    assert tab.argv(resume=True)[-2:] == ['--conversation', 'c1']
+    assert store.tab_agent('t') == 'agy'
+
+
+# 종류를 바꿔도 다시 띄우기 전까지는 앞 CLI 의 시작 규칙으로 본다
+# agy 탭을 입력 없이 Claude Code 로 바꾸면, 떠 있는 agy 는 시작 훅을 보내지 않았어도 쉬는 중이라 곧 다시 띄운다
+def test_starting_follows_the_running_cli_until_relaunch(tmp_path):
+    captures, project, store = setup(tmp_path)
+    agy = {'agent': 'agy', 'launch': AgyLaunch('agy', [], home=tmp_path / 'home'), 'hooks': AgyHooks()}
+    tab = AgentTab('t', project, '', store, captures, **agy)
+    tab.pty = FakePty()
+    tab.log.poll()
+    tab._start_seq = len(tab.log.events)
+    tab._applied = {'model': 'default', 'effort': '', 'agent': 'agy'}
+    tab.set_agent('claude', ClaudeLaunch(), ClaudeHooks())
+    assert tab.starting is False
+    assert tab.stale() is True
+
+
+class AttachLink:
+    def __init__(self, term):
+        self.term = term
+
+    def attach(self, tab_id, listeners=None):
+        self.term.listeners = listeners
+        return self.term
+
+
+# 창 제목으로 기다림을 알리는 CLI(agy): 제목에 표시가 붙으면 터미널 확인 띠를 띄우고, 빠지면 내린다
+# 제어 글이 출력 조각 사이에 걸쳐도 읽는다. 기다리는 동안은 쉬는 것이 아니라 다시 띄우지 않는다
+def test_agy_title_raises_and_lowers_terminal_band(tmp_path):
+    captures, project, store = setup(tmp_path, [{'kind': '보고', 'title': '가', 'body': ''}])
+    agy = {'agent': 'agy', 'launch': AgyLaunch('agy', [], home=tmp_path / 'home'), 'hooks': AgyHooks()}
+    tab = AgentTab('t', project, '', store, captures, **agy)
+    tab.pty = FakePty()
+    tab.poll()
+    tab._applied = {'model': 'opus', 'effort': '', 'agent': 'agy'}
+    watch = tab.listeners[0]
+
+    watch('\x1b[22;0t\x1b]2;\u2691 1 needs you \u00b7 Antigravity CLI \u00b7 Power')
+    assert tab.state()['attention'] is None
+    watch('Shell Get-Date Command\x07\x1b[K')
+    state = tab.state()
+    assert (state['status'], state['attention']['message']) == ('attention', 'PowerShell Get-Date Command')
+    assert tab.poll() is True and tab.poll() is False
+    assert tab.stale() is False
+
+    watch('\x1b]2;Antigravity CLI \u00b7 PowerShell Get-Date Command\x07')
+    assert tab.poll() is True
+    assert (tab.state()['status'], tab.state()['attention']) == ('waiting', None)
+    assert tab.stale() is True
+    # 다른 제어 글(하이퍼링크)은 끝나 있으면 붙들고 있지 않는다
+    watch('\x1b]8;;http://x\x07링크\x1b]8;;\x07 화면 글')
+    assert tab._title_tail == ''
+
+
+# 기다리는 중에 서버를 다시 띄우면 보관 프로세스가 남긴 최근 출력의 창 제목으로 되찾는다. Claude Code 는 창 제목을 보지 않는다
+def test_attach_recovers_title_wait_and_claude_ignores_titles(tmp_path):
+    captures, project, store = setup(tmp_path)
+    agy = {'agent': 'agy', 'launch': AgyLaunch('agy', [], home=tmp_path / 'home'), 'hooks': AgyHooks()}
+    term = FakePty()
+    term.history = lambda: '앞 출력\x1b]2;\u2691 1 needs you \u00b7 Antigravity CLI \u00b7 Run\x07'
+    tab = AgentTab('t', project, '', store, captures, link=AttachLink(term), **agy)
+    assert tab.attach()
+    assert tab.state()['attention']['message'] == 'Run'
+    assert term.listeners is tab.listeners
+
+    claude = AgentTab('c', project, '', store, captures, **CLAUDE)
+    claude.pty = FakePty()
+    claude.listeners[0]('\x1b]0;\u2691 1 needs you \u00b7 x\x07')
+    assert claude.state()['attention'] is None

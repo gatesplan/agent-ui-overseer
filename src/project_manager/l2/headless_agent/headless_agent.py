@@ -1,29 +1,29 @@
-import json
 import re
 import shutil
 from pathlib import Path
 
 from loguru import logger
 
+from ...l0.agent_launch import AgentLaunch
+from ...l0.headless_dialect import HeadlessDialect
 from ...l0.headless_log import HeadlessLog
 from ...l0.launch_env import LaunchEnv
 from ...l1.pty_link import PtyLink, PtyPipe
 
-# 헤드리스로 띄우는 공통 인자. 입력과 출력을 줄마다 JSON 으로 주고받고, 넣은 입력을 출력에 되돌려 받아 턴이 시작된 것을 안다
-HEADLESS = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--replay-user-messages']
 
-
-# 보관 프로세스에 띄운 헤드리스 CLI 세션 하나(claude -p). 치프와 태스크가 이것으로 돈다
+# 보관 프로세스에 띄운 헤드리스 CLI 세션 하나. 치프와 태스크가 이것으로 돈다
+# 띄우는 인자는 그 CLI 의 launch, 넣는 줄과 출력 줄의 뜻은 그 CLI 의 dialect 를 따른다
 # 사람이 치는 터미널이 없다. 서버가 글을 데이터로 넣고, 출력 파일을 읽어 턴이 도는 중인지와 턴의 결과를 안다
 # 세션은 보관 프로세스가 쥐므로 서버를 다시 띄워도 끊기지 않는다. 다시 띄운 서버는 attach 로 다시 붙는다
 class HeadlessAgent:
-    # key: 세션 이름표('chief:이름', 'task:T-3'). logs_dir: 출력 파일을 둘 폴더. claude: claude 실행 명령
-    def __init__(self, key: str, cwd: str, link: PtyLink, logs_dir: str | Path, claude: str = 'claude'):
+    # key: 세션 이름표('chief:이름', 'task:T-3'). logs_dir: 출력 파일을 둘 폴더
+    def __init__(self, key: str, cwd: str, link: PtyLink, logs_dir: str | Path, launch: AgentLaunch, dialect: HeadlessDialect):
         self.key = key
         self.cwd = cwd
         self.link = link
         self.logs_dir = Path(logs_dir)
-        self.claude = claude
+        self.launch = launch
+        self.dialect = dialect
         self.pipe: PtyPipe | None = None
         self.log: HeadlessLog | None = None
         self.session_id: str | None = None
@@ -50,19 +50,21 @@ class HeadlessAgent:
     def busy(self) -> bool:
         if not self.log:
             return False
-        return self.log.inputs + self._awaiting > self.log.results
+        inputs = sum(1 for e in self.log.events if self.dialect.is_input(e))
+        return inputs + self._awaiting > len(self.results())
 
     # 띄운다. resume 이면 그 대화를 이어서, 아니면 그 ID 로 새 대화를 연다. 띄우지 못하면 RuntimeError
     # args: 모델, 에포트, 권한, 시스템 글, MCP 설정 같은 덧붙일 인자. launch: 프로젝트 실행 환경. 한 줄이 있으면 먼저 실행한다
     def start(self, session_id: str, resume: bool, args: list[str], env: dict[str, str], launch: LaunchEnv | None = None) -> None:
-        exe = shutil.which(self.claude, path=env.get('PATH') or env.get('Path'))
+        command = self.launch.command()
+        exe = shutil.which(command, path=env.get('PATH') or env.get('Path'))
         if not exe:
-            raise RuntimeError(f'{self.claude} 명령을 찾지 못했다')
+            raise RuntimeError(f'{command} 명령을 찾지 못했다')
         log = self.logs_dir / f'{self.safe(self.key)}-{session_id}.jsonl'
         err = log.with_suffix('.err')
         log.parent.mkdir(parents=True, exist_ok=True)
         offset = log.stat().st_size if log.exists() else 0
-        argv = [exe, *HEADLESS, '--resume' if resume else '--session-id', session_id, *args]
+        argv = [exe, *self.launch.headless_args(session_id, resume, args)]
         script = launch.write_script(self.logs_dir.parent / 'launch' / f'{self.host_id}.cmd', argv) if launch else None
         if script:
             argv = ['cmd.exe', '/c', str(script)]
@@ -99,7 +101,7 @@ class HeadlessAgent:
     def send(self, text: str) -> None:
         if not self.alive:
             raise RuntimeError('헤드리스 세션이 떠 있지 않다')
-        line = json.dumps({'type': 'user', 'message': {'role': 'user', 'content': text}}, ensure_ascii=False)
+        line = self.dialect.input_line(text)
         self._awaiting += 1
         try:
             self.pipe.write(line)
@@ -112,13 +114,15 @@ class HeadlessAgent:
         if not self.log:
             return []
         events = self.log.poll()
-        back = sum(1 for e in events if HeadlessLog.is_input(e))
+        back = sum(1 for e in events if self.dialect.is_input(e))
         self._awaiting = max(0, self._awaiting - back)
         return events
 
-    # 이번 실행에서 끝난 턴(result 줄)들. 오래된 것부터
+    # 이번 실행에서 끝난 턴들 [{text, error, reason}]. 오래된 것부터
     def results(self) -> list[dict]:
-        return [e for e in self.log.events if e.get('type') == 'result'] if self.log else []
+        if not self.log:
+            return []
+        return [r for r in (self.dialect.result(e) for e in self.log.events) if r is not None]
 
     def terminate(self) -> None:
         if self.pipe and self.pipe.alive:

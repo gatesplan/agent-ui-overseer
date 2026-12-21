@@ -14,7 +14,7 @@ dependencies = [
 [project.scripts]
 overseer = "project_manager:OverseerServer.cli"
 # 훅 등록, 점검, 제거
-overseer-setup = "project_manager.l1.hook_installer:HookInstaller.main"
+overseer-setup = "project_manager.l3.hook_installer:HookInstaller.main"
 
 [dependency-groups]
 dev = ["pytest"]

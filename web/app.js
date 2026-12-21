@@ -512,7 +512,7 @@ function renderTabs() {
   $('#tabs').innerHTML = tabSessions().map(s => {
     const n = allItems(s).filter(i => statusOf(s, i) === 'todo').length;
     const used = usageLines(s);
-    return `<button class="tab ${!ui.page && s.id === ui.cur ? 'on' : ''}" data-tab="${s.id}" title="${esc(s.cwd || s.project)}${s.args ? `\nclaude ${esc(s.args)}` : ''}${used ? `\n\n사용량\n${esc(used)}` : ''}">
+    return `<button class="tab ${!ui.page && s.id === ui.cur ? 'on' : ''}" data-tab="${s.id}" title="${esc(s.cwd || s.project)}${s.args ? `\n${esc(s.agent)} ${esc(s.args)}` : ''}${used ? `\n\n사용량\n${esc(used)}` : ''}">
       <span class="dot ${s.status}"></span>${esc(s.project)} <span class="agent">${s.agent}</span>
       ${n ? `<span class="badge">${n}</span>` : ''}${LIVE ? `<span class="tab-x" data-close="${s.id}" title="탭 닫기 (세션 종료)">×</span>` : ''}</button>`;
   }).join('') + `<button class="tab add" data-newtab title="${LIVE ? '새 세션' : '새 세션 (목업)'}">+</button>`;
@@ -795,11 +795,16 @@ function unhold(id) {
   flash(cardEl(id));
 }
 
-// 모델 교체: 커맨드 패널 머리줄 톱니 옆. 고르면 터미널에 `/model <값>` 을 쳐 넣는다. 값을 받으면 CLI 는 고르는 창 없이 바로 바꾼다
-// 목록은 CLI 가 알려 준 그대로다(models). 별칭(opus 등)은 지금 가리키는 버전을 함께 보이고, 버전을 못 박은 값은 아래 묶음에 둔다
-// 서버가 탭 상태에 마지막 응답의 모델 ID(s.model)와 패널에서 고른 값(s.modelPick, 다음 응답이 오면 비움)을 싣는다
+// 모델 교체: 커맨드 패널 머리줄 톱니 옆. 고른 모델은 그 탭에 남고, 쉴 때 그 모델로 다시 띄운다
+// 목록은 에이전트 종류마다 CLI 가 알려 준 그대로다(models). 이 탭의 종류를 먼저, 다른 종류는 이름 줄 아래에 둔다
+// 다른 종류의 모델을 고르면 그 탭이 그 CLI 로 바뀌어 새 대화로 뜬다
+// Claude Code 의 별칭(opus 등)은 지금 가리키는 버전을 함께 보이고, 버전을 못 박은 값은 아래 묶음에 둔다
+// 서버가 탭 상태에 마지막 응답의 모델 ID(s.model)와 패널에서 고른 값(s.modelPick)을 싣는다
+const AGENT_NAMES = { claude: 'Claude Code', agy: 'Antigravity (agy)' };
 const isAlias = m => !m.value.startsWith('claude-');
 const modelList = s => models[s.agent]?.models || [];
+// 메뉴에 놓을 종류 순서: 이 탭의 종류, 그 밖의 종류. 목록이 빈 종류는 뺀다
+const modelAgents = s => [s.agent, ...Object.keys(models).filter(a => a !== s.agent)].filter(a => models[a]?.models?.length);
 // 모델 ID(claude-opus-5-5)의 화면 이름. 별칭 쪽 이름(버전 포함)을 먼저 쓴다
 function modelName(list, id) {
   const hit = list.find(m => m.resolvedModel === id && m.value !== 'default') || list.find(m => m.resolvedModel === id);
@@ -807,21 +812,33 @@ function modelName(list, id) {
 }
 // 목록 한 줄의 이름. 기본은 지금 가리키는 모델을 붙인다
 const modelLabel = (list, m) => m.value === 'default' ? `기본 · ${modelName(list, m.resolvedModel)}` : m.displayName;
-// 지금 고른 항목. 패널에서 고른 값이 있으면 그것, 없으면 지금 모델을 가리키는 별칭
-const modelCurrent = (list, s) => list.find(m => m.value === s.modelPick) || list.find(m => isAlias(m) && m.value !== 'default' && m.resolvedModel === s.model);
+// 지금 고른 항목. 패널에서 고른 값이 있으면 그것, 없으면 지금 모델을 가리키는 항목(Claude Code 는 별칭)
+const modelCurrent = (list, s) => list.find(m => m.value === s.modelPick)
+  || list.find(m => (s.agent !== 'claude' || isAlias(m)) && m.value !== 'default' && m.resolvedModel === s.model);
 function modelButton(s) {
-  const list = modelList(s);
-  if (!list.length || !s.alive) return '';
+  const list = modelList(s), agents = modelAgents(s);
+  if (!agents.length || !s.alive) return '';
   const open = ui.modelMenu === s.id, now = modelCurrent(list, s);
   // 고른 모델은 그 탭에 남고, 쉴 때 그 모델로 이어서 다시 띄운다. 작업 중에 골라도 작업이 끝난 뒤에 바뀐다
-  const row = m => `<button type="button" role="menuitemradio" aria-checked="${m === now}" class="${m === now ? 'on' : ''}" data-model-pick="${esc(m.value)}"
-      title="${esc(m.description || '')}"><span>${esc(modelLabel(list, m))}</span>${m.value === 'default' ? '' : `<code>--model ${esc(m.value)}</code>`}</button>`;
-  const pinned = list.filter(m => !isAlias(m));
-  const menu = open ? `<div class="model-menu" role="menu">${list.filter(isAlias).map(row).join('')}${
-    pinned.length ? `<div class="mm-group">버전 지정</div>${pinned.map(row).join('')}` : ''}</div>` : '';
+  const row = (agent, items) => m => {
+    const on = agent === s.agent && m === now;
+    const tip = agent === s.agent ? m.description || '' : `고르면 이 탭이 ${AGENT_NAMES[agent] || agent} 로 바뀌어 새 대화로 뜬다`;
+    return `<button type="button" role="menuitemradio" aria-checked="${on}" class="${on ? 'on' : ''}" data-model-pick="${esc(m.value)}" data-model-agent="${esc(agent)}"
+      title="${esc(tip)}"><span>${esc(modelLabel(items, m))}</span>${m.value === 'default' ? '' : `<code>--model ${esc(m.value)}</code>`}</button>`;
+  };
+  // 종류가 둘 이상이면 종류마다 이름 줄을 단다. Claude Code 는 별칭 다음에 버전을 못 박은 값을 묶는다
+  const group = agent => {
+    const items = models[agent].models, head = agents.length > 1 ? `<div class="mm-group">${esc(AGENT_NAMES[agent] || agent)}</div>` : '';
+    if (agent !== 'claude') return head + items.map(row(agent, items)).join('');
+    const pinned = items.filter(m => !isAlias(m));
+    return head + items.filter(isAlias).map(row(agent, items)).join('')
+      + (pinned.length ? `<div class="mm-group">버전 지정</div>${pinned.map(row(agent, items)).join('')}` : '');
+  };
+  const menu = open ? `<div class="model-menu" role="menu">${agents.map(group).join('')}</div>` : '';
   // 첫 응답 전에는 어느 모델인지 모른다
   const label = s.modelPick && now ? modelLabel(list, now) : s.model ? modelName(list, s.model) : '모델';
-  const stale = models[s.agent].status !== 'ok' ? `\n목록을 새로 받지 못했다: ${models[s.agent].message || models[s.agent].status}` : '';
+  const own = models[s.agent];
+  const stale = own && own.status !== 'ok' ? `\n목록을 새로 받지 못했다: ${own.message || own.status}` : '';
   return `<span class="model-wrap"><button class="model-btn ${open ? 'on' : ''}" data-model-menu
     title="모델 교체. 고르면 이 탭에만 적용되고, 쉴 때 그 모델로 이어서 다시 띄운다${esc(stale)}">${esc(label)} ▾</button>${menu}</span>`;
 }
@@ -830,12 +847,13 @@ function closeModelMenu() {
   $('.model-menu')?.remove();
   $('.model-btn.on')?.classList.remove('on');
 }
-async function pickModel(s, value) {
+async function pickModel(s, value, agent = s.agent) {
   closeModelMenu();
-  if (!modelList(s).some(m => m.value === value)) return;
-  // 고른 모델은 그 탭에 남고, 서버가 쉴 때 그 모델로 이어서 다시 띄운다. 바뀐 상태(modelPick)는 탭 알림으로 온다. 목업은 화면만 바꾼다
-  if (LIVE) { await api(`/api/tabs/${s.id}/model`, 'POST', { value }); return; }
+  if (!(models[agent]?.models || []).some(m => m.value === value)) return;
+  // 고른 모델은 그 탭에 남고, 서버가 쉴 때 그 모델로 이어서 다시 띄운다. 바뀐 상태(modelPick, agent)는 탭 알림으로 온다. 목업은 화면만 바꾼다
+  if (LIVE) { await api(`/api/tabs/${s.id}/model`, 'POST', { value, agent }); return; }
   s.modelPick = value;
+  s.agent = agent;
   render();
 }
 
@@ -871,29 +889,10 @@ function sendBar(s, fresh = false) {
     </div></div>`;
 }
 
-// 권한 요청 도구 입력의 한 줄 요약
-function toolSummary(p) {
-  const i = p.tool_input || {};
-  return i.command || i.file_path || i.notebook_path || i.url || i.pattern || i.path || JSON.stringify(i);
-}
-
 // 에이전트가 사용자를 기다리느라 멈췄을 때 흐름 위에 띄우는 띠
-// 권한 요청은 여기서 바로 허용·거부한다. 그 밖의 확인은 터미널에서 한다
+// 권한 확인을 포함한 모든 확인은 터미널에서 답한다. 띠는 알리고 터미널을 열어 준다
 function attentionBar(s) {
   if (!LIVE || !s) return '';
-  if (s.permission) {
-    const p = s.permission;
-    return `<div class="attn perm">
-      <div class="attn-head"><span class="attn-tag">권한 요청</span><b>${esc(p.tool_name || '')}</b>
-        <code class="attn-cmd">${esc(toolSummary(p))}</code></div>
-      <details class="attn-more"><summary>입력 전체</summary><pre>${esc(JSON.stringify(p.tool_input, null, 2))}</pre></details>
-      <div class="attn-actions">
-        <input class="attn-note" data-perm-note placeholder="거부 사유 (선택). 에이전트에게 전해진다" value="${esc(ui.permNote || '')}">
-        <button class="attn-allow" data-perm="allow" data-rid="${p.request_id}">허용</button>
-        <button class="attn-deny" data-perm="deny" data-rid="${p.request_id}">거부</button>
-        <button data-perm="terminal" data-rid="${p.request_id}" title="원래 확인 창을 터미널에 띄운다">터미널에서</button>
-      </div></div>`;
-  }
   // 띄운 뒤 시작 훅이 아직 오지 않았다. 폴더 신뢰 같은 시작 확인 창이 터미널에 떠 있을 수 있다
   if (s.starting) {
     return `<div class="attn"><div class="attn-head"><span class="attn-tag">시작 중</span><span>시작 확인 창이 떠 있으면 터미널에서 처리한다. 그때까지 패널에서 보낼 수 없다</span>
@@ -904,16 +903,6 @@ function attentionBar(s) {
       <button data-open-term>터미널 열기</button></div></div>`;
   }
   return '';
-}
-
-async function decidePermission(rid, behavior) {
-  const s = cur();
-  const message = behavior === 'deny' ? (ui.permNote || '').trim() : '';
-  if (await api(`/api/tabs/${s.id}/permission`, 'POST', { request_id: rid, behavior, message })) {
-    ui.permNote = '';
-    // 터미널에서 처리하기로 했으면 확인 창이 뜰 터미널을 연다
-    if (behavior === 'terminal') { ui.term = true; render(); }
-  }
 }
 
 // 기록 창의 폐기. 지우지 않고 세션 목록에서만 뺀다. 사유는 이력에 남고, 열린 세션에는 다음 입력 때 알린다
@@ -1492,13 +1481,12 @@ function step(dir) {
 }
 
 function act(e) {
-  const t = e.target.closest('[data-unhold],[data-closeheld],[data-retire],[data-perm],[data-open-term],[data-close],[data-newtab],[data-resume],[data-tab],[data-jump],[data-act],[data-choice],[data-chip],[data-toggle],[data-prompt],[data-drawer],[data-fs],[data-peek],[data-oldturns],[data-past],[data-extra-toggle],[data-model-menu],[data-model-pick],#brand,#toggle-term,#btn-send,#btn-wrapup,#btn-clear');
+  const t = e.target.closest('[data-unhold],[data-closeheld],[data-retire],[data-open-term],[data-close],[data-newtab],[data-resume],[data-tab],[data-jump],[data-act],[data-choice],[data-chip],[data-toggle],[data-prompt],[data-drawer],[data-fs],[data-peek],[data-oldturns],[data-past],[data-extra-toggle],[data-model-menu],[data-model-pick],#brand,#toggle-term,#btn-send,#btn-wrapup,#btn-clear');
   if (!t) return;
   const s = cur();
   if (t.dataset.unhold) { unhold(t.dataset.unhold); }
   else if (t.dataset.closeheld) { closeHeld(t.dataset.closeheld); }
   else if (t.dataset.retire) { retireRecord(t.dataset.retire); }
-  else if (t.dataset.perm) { decidePermission(t.dataset.rid, t.dataset.perm); }
   else if ('openTerm' in t.dataset) { ui.term = true; ui.autoTerm = null; render(); }
   else if (t.dataset.close) { closeTab(t.dataset.close); }
   else if ('newtab' in t.dataset) { if (LIVE) openTab(); }
@@ -1526,7 +1514,7 @@ function act(e) {
     if (ui.extraOpen) document.querySelector('[data-extra]')?.focus();
   }
   else if ('modelMenu' in t.dataset) { ui.modelMenu = ui.modelMenu === s.id ? null : s.id; render(); }
-  else if (t.dataset.modelPick) { pickModel(s, t.dataset.modelPick); }
+  else if (t.dataset.modelPick) { pickModel(s, t.dataset.modelPick, t.dataset.modelAgent); }
   else if (t.id === 'brand') { ui.page = 'overseer'; ui.active = null; render({ keepScroll: false }); ovLoad(); }
   else if (t.dataset.tab) { ui.page = null; ui.cur = t.dataset.tab; ui.active = null; ui.mpPin = null; ui.past = false; ui.unveil.clear(); render({ keepScroll: false }); }
   else if (t.dataset.jump) { e.stopPropagation(); jumpTo(t.dataset.jump); }
@@ -1583,7 +1571,6 @@ function act(e) {
 }
 
 document.addEventListener('input', e => {
-  if ('permNote' in e.target.dataset) { ui.permNote = e.target.value; return; }
   const s = cur();
   if (e.target.matches('textarea.note')) fitNote(e.target);
   if (e.target.dataset.note) {
@@ -2215,8 +2202,7 @@ function renderKeepFocus() {
   const f = document.activeElement;
   const sel = f?.dataset?.note ? `[data-note="${f.dataset.note}"]`
     : f?.dataset?.summary ? `[data-summary="${f.dataset.summary}"]`
-    : f && 'extra' in (f.dataset || {}) ? '[data-extra]'
-    : f && 'permNote' in (f.dataset || {}) ? '[data-perm-note]' : null;
+    : f && 'extra' in (f.dataset || {}) ? '[data-extra]' : null;
   const range = sel && [f.selectionStart, f.selectionEnd];
   render();
   const el = sel && document.querySelector(sel);

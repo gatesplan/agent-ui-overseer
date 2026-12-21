@@ -1,0 +1,63 @@
+import json
+
+from project_manager.l1.antigravity_cli import AgyTranscript
+
+
+def user(text):
+    return {'source': 'USER_EXPLICIT', 'type': 'USER_INPUT', 'content': f'<USER_REQUEST>\n{text}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\n.\n</ADDITIONAL_METADATA>'}
+
+
+def reply(text=None, calls=None, **tokens):
+    row = {'source': 'MODEL', 'type': 'PLANNER_RESPONSE', 'model': 'gemini-helium-low', 'input_tokens': 10, 'cache_read_tokens': 5,
+           'output_tokens': 2, **tokens}
+    if text:
+        row['content'] = text
+    if calls:
+        row['tool_calls'] = calls
+    return row
+
+
+SYSTEM = {'source': 'SYSTEM_SDK', 'type': 'SYSTEM_MESSAGE', 'content': '훅이 넣은 규약'}
+WRITE = [{'name': 'write_file', 'args': {'Path': 'C:/p/a.txt', 'Content': 'hi'}}]
+
+
+def write(path, rows):
+    path.write_text(''.join(json.dumps(r, ensure_ascii=False) + '\n' for r in rows), encoding='utf-8')
+
+
+# 세션 시작 훅이 남긴 줄 수(1)는 첫 입력 뒤를 가리킨다. 턴 경계는 입력 단계로 정한다
+def test_first_turn_reads_from_its_input_even_when_since_is_past_it(tmp_path):
+    path = tmp_path / 'transcript_full.jsonl'
+    write(path, [user('2+3?'), SYSTEM, reply(calls=WRITE), {'type': 'GENERIC', 'content': 'Created file.'}, reply('5')])
+    t = AgyTranscript().open(path)
+    assert t.row_count() == 5
+    assert t.last_turn_text() == '5'
+    # 감싼 표시와 덧붙임을 벗긴 사용자의 글
+    assert t.turn_prompts(1) == ['2+3?']
+    assert t.turn_system_prompts(1) == []
+    assert t.turn_files(1) == ['C:/p/a.txt']
+    assert t.turn_usage(1) == {'model': 'gemini-helium-low', 'calls': 2, 'tools': 1, 'input_tokens': 20,
+                               'cache_creation_input_tokens': 0, 'cache_read_input_tokens': 10, 'output_tokens': 4}
+    assert t.ended_turns(1) == [] and t.open_turn(1)
+
+
+# 훅이 남기지 못한 턴: 지난 기록 뒤에서 끝났고 마지막 턴이 아닌 것
+def test_ended_turns_are_the_missed_ones_before_the_last(tmp_path):
+    path = tmp_path / 'transcript_full.jsonl'
+    write(path, [user('하나'), reply('1'), user('둘'), reply('2'), user('셋'), reply('3')])
+    t = AgyTranscript().open(path)
+    assert [(x['text'], x['prompts']) for x in t.ended_turns(2)] == [('2', ['둘'])]
+    assert t.ended_turns(2)[0]['transcript_rows'] == 4
+    assert t.ended_turns(4) == []
+    assert t.last_turn_text() == '3'
+
+
+def test_open_accepts_path_without_jsonl_and_missing_file(tmp_path):
+    path = tmp_path / 'transcript_full.jsonl'
+    write(path, [user('x'), reply('y')])
+    assert AgyTranscript().open(tmp_path / 'transcript_full').row_count() == 2
+    assert AgyTranscript().open(tmp_path / 'none.jsonl') is None
+    empty = tmp_path / 'empty.jsonl'
+    write(empty, [])
+    t = AgyTranscript().open(empty)
+    assert (t.turn_prompts(), t.turn_usage(), t.last_turn_text(), t.open_turn()) == (None, None, '', False)

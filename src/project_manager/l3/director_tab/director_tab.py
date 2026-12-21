@@ -6,7 +6,9 @@ from pathlib import Path
 
 from loguru import logger
 
+from ...l0.agent_launch import AgentLaunch
 from ...l0.director_record import DirectorRecord
+from ...l0.hook_dialect import HookDialect
 from ...l0.panel_store import PanelStore
 from ...l0.record_store import RecordStore
 from ...l0.work_ledger import WorkLedger
@@ -15,8 +17,6 @@ from ...l2.agent_tab import AgentTab
 
 # 디렉터 도구 MCP 서버 이름. 도구는 mcp__director__experience_add 처럼 보인다
 DIRECTOR_MCP = 'director'
-# 권한 확인 없이 띄우는 인자. 디렉터는 프로젝트 탭처럼 늘 이것으로 뜬다
-SKIP_PERMISSIONS = '--dangerously-skip-permissions'
 # 쉬는 동안 넣는 정리 지시. 경험 내용은 넣지 않고 몇 건인지와 번호만 알린다. 디렉터가 도구로 읽는다
 REVIEW_PROMPT = (
     '쉬는 시간 정리: 지난 정리 뒤로 경험이 {count}건 늘었다({ids}). experience_view 로 읽은 뒤 다음을 한다.\n'
@@ -46,8 +46,8 @@ class DirectorTab(AgentTab):
     def __init__(self, tab_id: str, cwd: str, claude_args: str, store: PanelStore, captures_dir: Path,
                  settings: Callable[[], dict], records: RecordStore | None = None, mcp: dict | None = None,
                  director_mcp: dict | None = None, link: PtyLink | None = None, record: DirectorRecord | None = None,
-                 work: WorkLedger | None = None):
-        super().__init__(tab_id, cwd, claude_args, store, captures_dir, records, mcp, link)
+                 work: WorkLedger | None = None, *, agent: str, launch: AgentLaunch, hooks: HookDialect):
+        super().__init__(tab_id, cwd, claude_args, store, captures_dir, records, mcp, link, agent=agent, launch=launch, hooks=hooks)
         self.settings = settings
         self.director_mcp = director_mcp
         self.record = record
@@ -62,8 +62,8 @@ class DirectorTab(AgentTab):
     # 설정의 모델과 에포트에 더해 권한 확인 없이 띄운다. 쉬는 동안 사람이 보지 않을 때도 일을 이어 가야 한다
     # 탭을 만들 때 남긴 인자에 이미 있으면 다시 붙이지 않는다
     def _launch_args(self) -> list[str]:
-        args = super()._launch_args()
-        return args if SKIP_PERMISSIONS in shlex.split(self.claude_args) else args + [SKIP_PERMISSIONS]
+        args, skip = super()._launch_args(), self.cli.skip_permissions()
+        return args if skip in shlex.split(self.claude_args) else args + [skip]
 
     def _mcp_servers(self) -> dict[str, dict]:
         servers = super()._mcp_servers()
@@ -72,9 +72,9 @@ class DirectorTab(AgentTab):
                                      'args': list(self.director_mcp.get('args', [])), 'env': {'OVERSEER_DATA': str(self.data_dir)}}
         return servers
 
-    # 디렉터의 기억은 디렉터 기록이 맡는다. Claude Code 의 자동 기억은 끈다
+    # 디렉터의 기억은 디렉터 기록이 맡는다. CLI 자신의 기억은 끈다
     def launch_env(self, environ: dict[str, str]) -> dict[str, str]:
-        return {**super().launch_env(environ), 'CLAUDE_CODE_DISABLE_AUTO_MEMORY': '1'}
+        return {**super().launch_env(environ), **self.cli.memory_off_env()}
 
     def state(self, draft: bool = True) -> dict:
         return {**super().state(draft), 'director': True}

@@ -24,7 +24,8 @@ from project_manager.l0.install_layout import InstallLayout  # noqa: E402
 from project_manager.l0.project_journal import ProjectJournal  # noqa: E402
 from project_manager.l0.project_key import ProjectKey  # noqa: E402
 from project_manager.l0.record_store import RecordStore  # noqa: E402
-from project_manager.l0.turn_builder import TurnBuilder  # noqa: E402
+from project_manager.l1.claude_code import ClaudeHooks  # noqa: E402
+from project_manager.l1.turn_builder import TurnBuilder  # noqa: E402
 
 # 사안 ID 와 턴 ID: `3S-2-1`, `3S-2`, 종합 의견 키 `sum-3S-2`
 ID = re.compile(r'^(sum-)?(\d+)S-(\d+(?:-\d+)?)$')
@@ -221,7 +222,7 @@ def main() -> int:
                 rewritten.insert(0, {'at': first.get('at') or tab['created_at'], 'session_id': first.get('session_id'), 'event': 'session_start',
                                      'source': 'migrated', 'session': m.mapping[per_event[0]]})
             new_captures[tid] = rewritten
-            for t in TurnBuilder().build(rewritten)['turns']:
+            for t in TurnBuilder(ClaudeHooks()).build(rewritten)['turns']:
                 journal.write_turn(t)
                 turns += 1
                 items += len(t['items'])

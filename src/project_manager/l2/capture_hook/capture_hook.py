@@ -5,121 +5,98 @@ from pathlib import Path
 from loguru import logger
 
 from ...l0.director_record import DirectorRecord
-from ...l0.permission_gate import PermissionGate
 from ...l0.project_journal import ProjectJournal
 from ...l0.project_key import ProjectKey
+from ...l0.hook_dialect import HookDialect, HookEvent
 from ...l0.record_store import RecordStore
-from ...l0.transcript_reader import TranscriptReader
+from ...l0.transcript import Transcript
 from ...l1.item_splitter import ItemSplitter
 
-# 권한 요청 기록에 남길 도구 입력 문자열 길이. Write 본문 같은 큰 입력을 다 남기지 않는다
-INPUT_PREVIEW = 2000
 
-
-# 패널이 띄운 세션의 훅 진입점. 세션 시작, 입력, 턴 끝, 사용자 확인 요청을 탭별 JSONL 에 쌓는다
-# SessionStart 에는 사안 규약을 돌려줘 세션 컨텍스트에 넣는다
+# 패널이 띄운 세션의 훅 진입점. 세션 시작, 입력, 턴 끝, 터미널에서 사용자를 기다린다는 알림을 탭별 JSONL 에 쌓는다
+# SessionStart 에는 사안 규약을 돌려줘 세션 컨텍스트에 넣는다. 권한 확인은 터미널에서 답하고, 화면은 알림으로 알린다
+# 훅 입력과 출력은 그 CLI 의 훅 규칙(hooks)으로, 대화 기록은 그 CLI 의 기록 읽기(transcript)로 다룬다
 class CaptureHook:
-    # gate: 권한 요청을 패널 화면에 넘겨 결정을 받는다. 없으면 권한 요청은 그대로 터미널 확인 창으로 간다
     # records: 프로젝트 결정 아카이브. 있으면 SessionStart 에 그 프로젝트의 유효한 기록 목록을 함께 넣는다
     # director: 디렉터 기록. 있으면 디렉터 폴더에서 띄운 세션의 SessionStart 에 디렉터의 목표, 기억, 치프 목록을 함께 넣는다
-    def __init__(self, store_dir: str | Path, protocol_path: str | Path | None = None, gate: PermissionGate | None = None,
-                 records: RecordStore | None = None, director: DirectorRecord | None = None):
+    # agent: 훅을 건 에이전트 종류 이름. 세션 시작 기록에 남겨 이어서 띄울 때 같은 CLI 의 대화인지 가린다
+    def __init__(self, store_dir: str | Path, hooks: HookDialect, transcript: Transcript, protocol_path: str | Path | None = None,
+                 records: RecordStore | None = None, director: DirectorRecord | None = None, agent: str | None = None):
+        self.agent = agent
         self.store_dir = Path(store_dir)
+        self.hooks = hooks
+        self.transcript = transcript
         self.protocol_path = Path(protocol_path) if protocol_path else None
-        self.gate = gate
         self.records = records
         self.director = director
         self.splitter = ItemSplitter()
 
     # project: 탭의 프로젝트 폴더(패널이 OVERSEER_PROJECT 로 넘긴다). 없으면 훅 입력의 cwd
     def run(self, hook_input: dict, tab_id: str, project: str | None = None) -> str:
-        event = hook_input.get('hook_event_name') or 'Stop'
-        session_id = hook_input.get('session_id') or 'unknown'
-        logger.info(f"hook 시작: event={event}, tab={tab_id}, session={session_id}")
+        event = self.hooks.read(hook_input)
+        session_id = event.session_id
+        logger.info(f"hook 시작: event={event.name}, tab={tab_id}, session={session_id}")
         base = {'at': datetime.now(timezone.utc).isoformat(), 'session_id': session_id}
-        cwd = project or hook_input.get('cwd')
+        cwd = project or event.cwd
 
-        if event == 'SessionStart':
-            source = hook_input.get('source')
+        if event.kind == 'start':
+            source = event.source
             # session: 프로젝트에서 받은 세션 번호. 사안 ID 의 앞자리가 된다
             # records_seen: 이 세션이 받은 기록 목록의 끝. 이후 생긴 기록은 다음 입력 때 변경 고지로 알린다
-            self._append(tab_id, {**base, 'event': 'session_start', 'source': source, 'cwd': hook_input.get('cwd'),
+            self._append(tab_id, {**base, 'event': 'session_start', 'source': source, 'cwd': event.cwd, 'agent': self.agent,
                                   'session': self._session(cwd, tab_id, session_id, source),
-                                  'transcript_rows': self._rows(hook_input.get('transcript_path')),
+                                  'transcript_rows': self._rows(event.transcript),
                                   'records_seen': self._records_last(cwd)})
-            return self._context(cwd)
-        if event == 'UserPromptSubmit':
+            return self._reply(event, self._context(cwd))
+        if event.kind == 'prompt':
             if not self._started(tab_id, session_id):
                 # 시작 훅이 실패해 규약을 못 받은 세션. 이번 입력에 규약과 기록 목록을 넣고 시작 기록을 남긴다
                 seen = self._records_last(cwd)
-                self._append(tab_id, {**base, 'event': 'session_start', 'source': 'recovered', 'cwd': hook_input.get('cwd'),
+                self._append(tab_id, {**base, 'event': 'session_start', 'source': 'recovered', 'cwd': event.cwd, 'agent': self.agent,
                                       'session': self._session(cwd, tab_id, session_id, 'recovered'), 'records_seen': seen})
-                self._append(tab_id, {**base, 'event': 'prompt', 'prompt': hook_input.get('prompt') or '', 'records_seen': seen})
+                self._append(tab_id, {**base, 'event': 'prompt', 'prompt': event.prompt, 'records_seen': seen})
                 logger.info(f"세션 시작 기록이 없어 규약을 입력과 함께 넣는다: tab={tab_id}, session={session_id}")
-                return self._context(cwd)
+                return self._reply(event, self._context(cwd))
             notice, seen = self._notice(cwd, tab_id, session_id)
-            self._append(tab_id, {**base, 'event': 'prompt', 'prompt': hook_input.get('prompt') or '', 'records_seen': seen})
-            return notice
-        if event == 'Stop':
+            self._append(tab_id, {**base, 'event': 'prompt', 'prompt': event.prompt, 'records_seen': seen})
+            return self._reply(event, notice)
+        if event.kind == 'stop':
             # 대화 기록은 훅 한 번에 한 번만 읽는다. 수백 MB 까지 자란다
-            reader, since = self._reader(hook_input), self._since(tab_id, session_id)
+            reader, since = self._reader(event), self._since(tab_id, session_id)
             ended, _ = self._scan(reader, since)
             self._recover(tab_id, base, ended)
-            text, source = self._text(hook_input, reader)
+            text, source = self._text(event, reader)
             self._append(tab_id, {**base, 'event': 'turn', **self._turn(text, source, reader, since)})
-            return ''
-        if event == 'StopFailure':
-            # API 오류(한도 초과, 로그인 만료 등)로 끝난 턴. Stop 훅은 불리지 않는다. 오류 문구를 응답으로 남긴다
-            reader, since = self._reader(hook_input), self._since(tab_id, session_id)
+            return self._reply(event, '')
+        if event.kind == 'failure':
+            # API 오류(한도 초과, 로그인 만료 등)로 끝난 턴. 턴 끝 훅은 불리지 않는다. 오류 문구를 응답으로 남긴다
+            reader, since = self._reader(event), self._since(tab_id, session_id)
             ended, open_turn = self._scan(reader, since)
-            text = (hook_input.get('last_assistant_message') or hook_input.get('error_details')
-                    or f"API 오류: {hook_input.get('error') or 'unknown'}")
+            text = event.text or event.error_details or f"API 오류: {event.error or 'unknown'}"
             # 오류 턴의 끝 표시가 이미 붙었으면 그 턴은 끝난 턴 목록의 마지막이다
             record = self._record(text, 'stop_failure', ended.pop()) if ended and not open_turn \
                 else self._turn(text, 'stop_failure', reader, since)
             self._recover(tab_id, base, ended)
-            self._append(tab_id, {**base, 'event': 'turn', 'error': hook_input.get('error'), **record})
-            return ''
-        if event == 'Notification':
-            kind = hook_input.get('notification_type')
+            self._append(tab_id, {**base, 'event': 'turn', 'error': event.error, **record})
+            return self._reply(event, '')
+        if event.kind == 'notice':
+            kind = event.notice
             if kind == 'idle_prompt':
                 # 입력을 기다린다. 앞에서 훅이 남기지 못한 턴이 있으면 지금 되살린다. 화면은 이 알림에서 남은 입력을 지운다
-                ended, _ = self._scan(self._reader(hook_input), self._since(tab_id, session_id))
+                ended, _ = self._scan(self._reader(event), self._since(tab_id, session_id))
                 self._recover(tab_id, base, ended)
             # 권한 확인 등 터미널에서 사용자 응답을 기다린다는 알림. 화면이 탭에 띄운다
-            self._append(tab_id, {**base, 'event': 'notification', 'message': hook_input.get('message') or '', 'kind': kind})
-            return ''
-        if event == 'PermissionRequest':
-            return self._permission(hook_input, tab_id, base)
-        logger.debug(f"처리하지 않는 이벤트: {event}")
-        return ''
+            self._append(tab_id, {**base, 'event': 'notification', 'message': event.message, 'kind': kind})
+            return self._reply(event, '')
+        logger.debug(f"처리하지 않는 이벤트: {event.name}")
+        return self._reply(event, '')
 
-    # 권한 요청을 기록하고 패널 화면의 결정을 기다린다. 패널이 받을 수 없으면 기다리지 않는다
-    def _permission(self, hook_input: dict, tab_id: str, base: dict) -> str:
-        if not self.gate or not self.gate.ready():
-            logger.info("패널이 권한 결정을 받을 수 없다. 터미널 확인 창으로 넘긴다")
-            return ''
-        request_id = self.gate.new_id()
-        self._append(tab_id, {**base, 'event': 'permission', 'request_id': request_id,
-                              'tool_name': hook_input.get('tool_name'), 'tool_input': self._preview(hook_input.get('tool_input'))})
-        decision = self.gate.wait(request_id)
-        behavior = decision['behavior'] if decision else 'timeout'
-        self._append(tab_id, {**base, 'at': datetime.now(timezone.utc).isoformat(), 'event': 'permission_done',
-                              'request_id': request_id, 'behavior': behavior})
-        logger.info(f"권한 결정: tool={hook_input.get('tool_name')}, behavior={behavior}")
-        return self.gate.hook_output(decision)
-
-    def _preview(self, value):
-        if isinstance(value, str):
-            return value if len(value) <= INPUT_PREVIEW else value[:INPUT_PREVIEW] + '…'
-        if isinstance(value, dict):
-            return {k: self._preview(v) for k, v in value.items()}
-        if isinstance(value, list):
-            return [self._preview(v) for v in value[:50]]
-        return value
+    # 세션 맥락에 넣을 글을 그 CLI 의 훅 출력으로. 넣을 글이 없을 때 무엇을 내보낼지도 그 CLI 의 훅 규칙이 정한다
+    def _reply(self, event: HookEvent, text: str) -> str:
+        return self.hooks.reply(event, text)
 
     # 지금 끝난 턴의 기록. 입력, 토큰 사용량, 고친 파일은 기록 파일에서 읽는다. 실패해도 응답 기록은 남긴다
-    def _turn(self, text: str, source: str, reader: TranscriptReader | None, since: int | None) -> dict:
+    def _turn(self, text: str, source: str, reader: Transcript | None, since: int | None) -> dict:
         record = self._record(text, source)
         if reader:
             try:
@@ -148,7 +125,7 @@ class CaptureHook:
             logger.info(f"빠진 턴 {len(turns)}개를 기록 파일에서 되살림: tab={tab_id}, rows={[t['transcript_rows'] for t in turns]}")
 
     # 지난 기록 뒤에 끝난 턴들과, 진행 중인 턴이 있는지. 지난 기록 길이를 모르면 찾지 않는다
-    def _scan(self, reader: TranscriptReader | None, since: int | None) -> tuple[list[dict], bool]:
+    def _scan(self, reader: Transcript | None, since: int | None) -> tuple[list[dict], bool]:
         if not reader or since is None:
             return [], True
         try:
@@ -157,9 +134,8 @@ class CaptureHook:
             logger.exception("기록 파일 읽기 실패")
             return [], True
 
-    def _reader(self, hook_input: dict) -> TranscriptReader | None:
-        path = hook_input.get('transcript_path')
-        return TranscriptReader(path) if path and Path(path).exists() else None
+    def _reader(self, event: HookEvent) -> Transcript | None:
+        return self.transcript.open(event.transcript) if event.transcript else None
 
     # 이 세션에서 훅이 지난번에 남긴 기록 파일 길이. 이번 턴은 그 뒤에서 시작한다
     def _since(self, tab_id: str, session_id: str) -> int | None:
@@ -256,18 +232,17 @@ class CaptureHook:
     def _rows(self, transcript_path: str | None) -> int | None:
         if not transcript_path:
             return None
-        if not Path(transcript_path).exists():
-            return 0
         try:
-            return TranscriptReader(transcript_path).row_count()
+            reader = self.transcript.open(transcript_path)
+            return reader.row_count() if reader else 0
         except Exception:
             logger.exception("기록 파일 읽기 실패")
             return None
 
-    def _text(self, hook_input: dict, reader: TranscriptReader | None) -> tuple[str, str]:
-        # 2.1.x 의 Stop 훅은 마지막 응답을 직접 준다. 없는 버전만 기록 파일에서 읽는다
-        if hook_input.get('last_assistant_message'):
-            return hook_input['last_assistant_message'], 'hook'
+    # 훅이 응답 글을 주면 그것을, 주지 않으면(예전 판, 응답 글이 없는 CLI) 기록 파일에서 읽는다
+    def _text(self, event: HookEvent, reader: Transcript | None) -> tuple[str, str]:
+        if event.text:
+            return event.text, 'hook'
         if reader:
             return reader.last_turn_text(), 'transcript'
         return '', 'none'

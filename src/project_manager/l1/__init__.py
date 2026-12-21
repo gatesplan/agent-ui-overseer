@@ -2,19 +2,32 @@ import importlib
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from .antigravity_cli import AgyAccount as AgyAccount, AgyHeadless as AgyHeadless, AgyHooks as AgyHooks, AgyLaunch as AgyLaunch, AgySetup as AgySetup, AgyTranscript as AgyTranscript
     from .archive_query import ArchiveQuery as ArchiveQuery
-    from .hook_installer import HookInstaller as HookInstaller
+    from .claude_code import ClaudeAccount as ClaudeAccount, ClaudeHeadless as ClaudeHeadless, ClaudeHooks as ClaudeHooks, ClaudeLaunch as ClaudeLaunch, ClaudeSetup as ClaudeSetup, ClaudeTranscript as ClaudeTranscript
     from .item_splitter import ItemSplitter as ItemSplitter
     from .map_watcher import MapWatcher as MapWatcher
     from .pty_link import PtyLink as PtyLink, PtyPipe as PtyPipe, PtyTerminal as PtyTerminal
     from .pty_session import PtySession as PtySession
     from .reaction_stats import ReactionStats as ReactionStats
+    from .turn_builder import TurnBuilder as TurnBuilder
     from .work_view import WorkView as WorkView
 
 # 층 표면. 이름 -> 모듈 경로. 지연 로드. lnt doc 이 생성한다
 _EXPORTS = {
+    "AgyAccount": "antigravity_cli",
+    "AgyHeadless": "antigravity_cli",
+    "AgyHooks": "antigravity_cli",
+    "AgyLaunch": "antigravity_cli",
+    "AgySetup": "antigravity_cli",
+    "AgyTranscript": "antigravity_cli",
     "ArchiveQuery": "archive_query",
-    "HookInstaller": "hook_installer",
+    "ClaudeAccount": "claude_code",
+    "ClaudeHeadless": "claude_code",
+    "ClaudeHooks": "claude_code",
+    "ClaudeLaunch": "claude_code",
+    "ClaudeSetup": "claude_code",
+    "ClaudeTranscript": "claude_code",
     "ItemSplitter": "item_splitter",
     "MapWatcher": "map_watcher",
     "PtyLink": "pty_link",
@@ -22,6 +35,7 @@ _EXPORTS = {
     "PtySession": "pty_session",
     "PtyTerminal": "pty_link",
     "ReactionStats": "reaction_stats",
+    "TurnBuilder": "turn_builder",
     "WorkView": "work_view",
 }
 __all__ = list(_EXPORTS)

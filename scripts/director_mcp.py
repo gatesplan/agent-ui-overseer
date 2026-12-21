@@ -15,16 +15,19 @@ from project_manager.l0.tab_activity import TabActivity
 from project_manager.l0.work_ledger import WorkLedger
 from project_manager.l1.reaction_stats import ReactionStats
 from project_manager.l1.work_view import WorkView
+from project_manager.l2.agent_kinds import AgentKinds
 from project_manager.l2.director_mcp import DirectorMcp
 
 
 def main() -> int:
     data = InstallLayout.data()
-    record = DirectorRecord(data / 'director')
+    kinds = AgentKinds()
+    # 치프는 기본 종류로 띄운다. 치프 설정의 에포트는 그 CLI 의 단계만 받는다
+    record = DirectorRecord(data / 'director', kinds.get().account.efforts())
     store = PanelStore(data / 'overseer.db')
     stats = ReactionStats(record, lambda: [t['cwd'] for t in store.tabs()])
     work = WorkLedger(data / 'work')
-    DirectorMcp(record, stats, work, WorkView(work, TabActivity(data / 'work', work.locked))).run()
+    DirectorMcp(record, stats, work, WorkView(work, TabActivity(data / 'work', work.locked, kinds.process_names()))).run()
     return 0
 
 

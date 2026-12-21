@@ -6,8 +6,8 @@ from collections.abc import Callable
 from contextlib import AbstractContextManager, nullcontext
 from pathlib import Path
 
-# 셸 명령이 아닌 것: claude 자신과 그 도우미(검색 서버 등), 콘솔 호스트
-AGENT_NAMES = {'claude.exe', 'claude', 'conhost.exe'}
+# 셸 명령이 아닌 것: 콘솔 호스트. CLI 자신과 그 도우미는 만들 때 받는다
+HOST_NAMES = frozenset({'conhost.exe'})
 # 명령 줄에 이 글이 있으면 MCP 서버로 보고 그 아래까지 뺀다
 MCP_MARK = 'mcp'
 # Claude Code 의 Bash 도구가 감싸 띄운 명령에서 실제 명령 부분
@@ -26,9 +26,12 @@ class TabActivity:
 
     # lock: 파일을 읽고 쓰는 동안 거는 잠금. 쓰는 프로세스(서버)와 읽는 프로세스(디렉터·치프의 도구)가 같은 잠금을 쓴다
     #       다른 프로세스가 읽는 동안 바꿔 끼우면 Windows 에서 실패한다
-    def __init__(self, folder: str | Path, lock: Callable[[], AbstractContextManager] = nullcontext):
+    # agents: 에이전트 CLI 와 그 도우미의 프로세스 이름(소문자). 터미널 아래에서 셸 명령이 아니라고 보고 그 아래로 내려간다
+    def __init__(self, folder: str | Path, lock: Callable[[], AbstractContextManager] = nullcontext,
+                 agents: frozenset[str] = frozenset()):
         self.path = Path(folder) / self.FILE
         self.lock = lock
+        self.agents = agents | HOST_NAMES
 
     # 서버가 탭 상태를 적는다: [{id, project, cwd, status, pid}]. 같으면 쓰지 않는다. 썼으면 True
     def write(self, tabs: list[dict]) -> bool:
@@ -59,14 +62,14 @@ class TabActivity:
         procs = processes if processes is not None else (self.processes() if tabs else [])
         out = []
         for t in tabs:
-            commands = self.commands(t.get('pid'), procs) if t.get('status') != 'exited' else []
+            commands = self.commands(t.get('pid'), procs, self.agents) if t.get('status') != 'exited' else []
             out.append({'project': t.get('project'), 'cwd': t.get('cwd'), 'status': t.get('status'),
                         'working': t.get('status') in ('working', 'attention') or bool(commands), 'commands': commands})
         return out
 
-    # 터미널 프로세스 아래에서 도는 셸 명령. claude 자신, 그 도우미, MCP 서버(와 그 아래)는 뺀다
+    # 터미널 프로세스 아래에서 도는 셸 명령. 에이전트 CLI 자신과 그 도우미(agents), MCP 서버(와 그 아래)는 뺀다
     @staticmethod
-    def commands(root: int | None, procs: list[dict]) -> list[str]:
+    def commands(root: int | None, procs: list[dict], agents: frozenset[str]) -> list[str]:
         if not root:
             return []
         children: dict[int, list[dict]] = {}
@@ -78,7 +81,7 @@ class TabActivity:
             name, cmd = str(p.get('name') or '').lower(), str(p.get('cmd') or '')
             if MCP_MARK in cmd.lower():
                 continue
-            if name in AGENT_NAMES or (name == 'cmd.exe' and p['ppid'] == root):
+            if name in agents or (name == 'cmd.exe' and p['ppid'] == root):
                 stack += children.get(p['pid'], [])
                 continue
             out.append(TabActivity.command_text(name, cmd))

@@ -1,4 +1,3 @@
-import json
 import time
 import uuid
 from collections.abc import Callable
@@ -6,7 +5,9 @@ from pathlib import Path
 
 from loguru import logger
 
+from ...l0.agent_launch import AgentLaunch
 from ...l0.director_record import DirectorRecord
+from ...l0.headless_dialect import HeadlessDialect
 from ...l0.headless_log import HeadlessLog
 from ...l0.launch_env import LaunchEnv
 from ...l0.record_store import RecordStore
@@ -19,8 +20,6 @@ from ...l2.headless_agent import HeadlessAgent
 CHIEF_MCP = 'chief'
 # 태스크 세션에 붙이는 결정 아카이브·스펙 도구 MCP 서버 이름(탭과 같은 것)
 OVERSEER_MCP = 'overseer'
-# 사람이 보지 않는 동안 일을 이어 가야 하므로 권한 확인 없이 띄운다
-SKIP_PERMISSIONS = '--dangerously-skip-permissions'
 # 태스크를 띄우는 모델
 TASK_MODEL = 'opus'
 # 끊긴 세션을 다시 띄우는 횟수. 넘으면 맡긴 쪽에 실패로 알린다
@@ -42,12 +41,14 @@ class WorkDispatcher:
 
     # data_dir: 패널 기록 폴더. 작업 기록과 헤드리스 출력은 그 안 work/ 에 둔다
     # root: 프로젝트들이 모인 폴더. 치프의 작업 폴더다
-    # env: 헤드리스 claude 에 줄 환경(부모 세션과 탭 표식을 걷어 낸 것). options: 치프 설정을 실행 인자로 넘길 꼴로 고친다
+    # env: 헤드리스 CLI 에 줄 환경(부모 세션과 탭 표식을 걷어 낸 것). options: 치프 설정을 실행 인자로 넘길 꼴로 고친다
     # chief_mcp, overseer_mcp: MCP 서버 실행 명령 {command, args}. chief_protocol, task_protocol: 세션에 넣는 규약 파일
+    # launch, headless: 치프와 태스크를 띄울 CLI 의 실행 방법과 헤드리스 입출력 규칙
+    # 사람이 보지 않는 동안 일을 이어 가야 하므로 치프와 태스크는 권한 확인 없이 띄운다
     def __init__(self, ledger: WorkLedger, director: DirectorRecord, link: PtyLink, data_dir: str | Path, root: str | Path,
                  env: Callable[[], dict[str, str]], chief_mcp: dict, overseer_mcp: dict, chief_protocol: str | Path,
                  task_protocol: str | Path, records: RecordStore | None = None,
-                 options: Callable[[dict], dict] | None = None, claude: str = 'claude'):
+                 options: Callable[[dict], dict] | None = None, *, launch: AgentLaunch, headless: HeadlessDialect):
         self.ledger = ledger
         self.director = director
         self.link = link
@@ -61,7 +62,8 @@ class WorkDispatcher:
         self.task_protocol = Path(task_protocol)
         self.records = records
         self.options = options or (lambda s: s)
-        self.claude = claude
+        self.launch = launch
+        self.headless = headless
         self.clock = time.monotonic
         # 전체 재시작을 기다리는 동안: 새 세션을 띄우지 않고 글도 넣지 않는다. 결과는 계속 거둔다
         self.hold = False
@@ -153,10 +155,10 @@ class WorkDispatcher:
         return True
 
     def _task_result(self, task_id: str, agent: HeadlessAgent, result: dict) -> None:
-        text = str(result.get('result') or '').strip()
-        error = bool(result.get('is_error')) or result.get('subtype') not in (None, 'success')
+        text = result['text'].strip()
+        error = result['error']
         if error and not text:
-            text = f'턴이 실패로 끝났다: {result.get("subtype")}'
+            text = f'턴이 실패로 끝났다: {result.get("reason")}'
         self.ledger.task_report(task_id, text, error=error)
         logger.info(f"태스크 보고: task={task_id}, error={error}, len={len(text)}")
         # 일 하나를 마쳤으니 내린다. 이어서 시키면 같은 대화로 다시 띄운다
@@ -277,9 +279,8 @@ class WorkDispatcher:
         servers = {CHIEF_MCP: {'type': 'stdio', 'command': self.chief_mcp['command'], 'args': list(self.chief_mcp.get('args', [])),
                                'env': {'OVERSEER_DATA': str(self.data_dir), 'OVERSEER_CHIEF': chief,
                                        'OVERSEER_PROJECTS_ROOT': str(self.root)}}}
-        config = self._mcp_config(f'chief:{chief}', servers)
-        return [*self._model_args(settings), SKIP_PERMISSIONS, '--append-system-prompt-file', str(self.chief_protocol),
-                '--mcp-config', str(config)]
+        return [*self._model_args(settings), self.launch.skip_permissions(), *self.launch.instructions_args(self.chief_protocol),
+                *self._attach(f'chief:{chief}', servers)]
 
     # 태스크는 TASK_MODEL 과 맡긴 치프의 에포트로 띄운다. 규약에 그 프로젝트의 결정 기록과 용어를 붙여 넣는다
     def _task_args(self, task_id: str, cwd: str) -> list[str]:
@@ -289,7 +290,6 @@ class WorkDispatcher:
         servers = {OVERSEER_MCP: {'type': 'stdio', 'command': self.overseer_mcp['command'],
                                   'args': list(self.overseer_mcp.get('args', [])),
                                   'env': {'OVERSEER_DATA': str(self.data_dir), 'OVERSEER_PROJECT': cwd}}}
-        config = self._mcp_config(f'task:{task_id}', servers)
         prompt = self.work_dir / 'prompts' / f'{HeadlessAgent.safe("task:" + task_id)}.md'
         prompt.parent.mkdir(parents=True, exist_ok=True)
         parts = [self.task_protocol.read_text(encoding='utf-8') if self.task_protocol.exists() else '']
@@ -298,19 +298,16 @@ class WorkDispatcher:
             if briefing:
                 parts.append(briefing)
         prompt.write_text('\n\n'.join(p for p in parts if p), encoding='utf-8')
-        return [*self._model_args(settings), SKIP_PERMISSIONS, '--append-system-prompt-file', str(prompt),
-                '--mcp-config', str(config)]
+        return [*self._model_args(settings), self.launch.skip_permissions(), *self.launch.instructions_args(prompt),
+                *self._attach(f'task:{task_id}', servers)]
 
     def _model_args(self, settings: dict) -> list[str]:
         want = self.options({'model': settings.get('model') or 'default', 'effort': settings.get('effort') or ''})
-        args = ['--model', want['model']] if want.get('model') and want['model'] != 'default' else []
-        return args + (['--effort', want['effort']] if want.get('effort') else [])
+        return self.launch.model_args(want.get('model') or 'default', want.get('effort') or '')
 
-    def _mcp_config(self, key: str, servers: dict) -> Path:
-        path = self.work_dir / 'mcp' / f'{HeadlessAgent.safe(key)}.json'
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({'mcpServers': servers}, ensure_ascii=False, indent=2), encoding='utf-8')
-        return path
+    # 세션마다 MCP 서버를 그 CLI 방식대로 붙인다
+    def _attach(self, key: str, servers: dict) -> list[str]:
+        return self.launch.attach(servers, self.work_dir / 'mcp' / HeadlessAgent.safe(key))
 
     # 쉬는 치프 ----------------------------------------------------------------
 
@@ -375,7 +372,7 @@ class WorkDispatcher:
             return []
         reader = HeadlessLog(log, 0)
         reader.poll()
-        rows = HeadlessLog.entries(reader.events)
+        rows = self.headless.entries(reader.events)
         return rows[-limit:] if limit > 0 else rows
 
     # 내부 --------------------------------------------------------------------
@@ -383,7 +380,7 @@ class WorkDispatcher:
     def _agent(self, key: str, cwd: str) -> HeadlessAgent:
         agent = self.agents.get(key)
         if agent is None:
-            agent = HeadlessAgent(key, cwd, self.link, self.work_dir / 'logs', self.claude)
+            agent = HeadlessAgent(key, cwd, self.link, self.work_dir / 'logs', self.launch, self.headless)
             self.agents[key] = agent
         return agent
 

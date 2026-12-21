@@ -6,7 +6,7 @@ from project_manager.l2.director_mcp import DirectorMcp
 
 
 def tools(tmp_path):
-    record = DirectorRecord(tmp_path / 'director')
+    record = DirectorRecord(tmp_path / 'director', ('low', 'medium', 'high', 'xhigh', 'max'))
     return DirectorMcp(record, ReactionStats(record, lambda: [])), record
 
 
@@ -69,7 +69,7 @@ def test_reactions_and_chiefs(tmp_path):
 # 작업 기록을 받으면 치프에게 일을 맡기는 도구가 더해진다. 없는 치프에게는 맡기지 않는다
 def test_work_tools(tmp_path):
     from project_manager.l0.work_ledger import WorkLedger
-    record = DirectorRecord(tmp_path / 'director')
+    record = DirectorRecord(tmp_path / 'director', ('low', 'medium', 'high', 'xhigh', 'max'))
     record.add_chief('design', '화면 설계', 'default', '')
     work = WorkLedger(tmp_path / 'work')
     mcp = DirectorMcp(record, ReactionStats(record, lambda: []), work)

@@ -13,8 +13,9 @@ sources:
 tabs: dict[str, AgentTab]
 
 ### __init__
-__init__(store: PanelStore, captures_dir: Path, claude_args: str = '', records: RecordStore | None = None, mcp: dict | None = None, makers: dict | None = None, link: PtyLink | None = None)
+__init__(store: PanelStore, captures_dir: Path, claude_args: str = '', records: RecordStore | None = None, mcp: dict | None = None, makers: dict | None = None, link: PtyLink | None = None, kinds: AgentKinds | None = None)
     claude_args 는 새로 여는 탭에 쓴다. 복원한 탭은 DB 에 남은 자기 인자를 쓴다.
+    탭은 그 탭에서 고른 에이전트 종류(PanelStore.tab_agent)로 만든다. 고른 것이 없거나 이제 없는 종류면 기본 종류.
 
 ### Methods
 
@@ -32,6 +33,10 @@ resume(tab_id: str, rows: int = 40, cols: int = 120) -> AgentTab
     꺼진 탭을 마지막 claude 세션으로 이어서 띄운다. 기록된 세션이 없으면 새로 띄운다.
 close(tab_id: str) -> None
     프로세스를 끝내고 DB 에 닫은 시각을 남긴다.
+choose_model(tab_id: str, agent: str, value: str) -> AgentTab
+    raise KeyError      # 없는 탭이나 모르는 종류
+    raise ValueError    # 모델 값이 아닐 때
+    탭에 모델을 고른다. 그 모델이 다른 에이전트 종류의 것이면 탭의 종류도 바꾼다(AgentTab.set_agent).
 get(tab_id: str) -> AgentTab
     raise KeyError
 poll() -> list[AgentTab]

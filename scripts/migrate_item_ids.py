@@ -15,7 +15,8 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'src'))
 
 from project_manager.l0.capture_log import CaptureLog  # noqa: E402
-from project_manager.l0.turn_builder import TurnBuilder  # noqa: E402
+from project_manager.l1.claude_code import ClaudeHooks  # noqa: E402
+from project_manager.l1.turn_builder import TurnBuilder  # noqa: E402
 
 ITEM = re.compile(r'^(\d+)-(\d+)$')
 SUMMARY = re.compile(r'^sum-(\d+)$')
@@ -26,7 +27,7 @@ REF = re.compile(r'#(\d+)-(\d+)\b')
 def turn_ids(captures: Path, tab_id: str) -> list[str]:
     log = CaptureLog(captures / f'{tab_id}.jsonl')
     log.poll()
-    return [t['id'] for t in TurnBuilder().build(log.events)['turns']]
+    return [t['id'] for t in TurnBuilder(ClaudeHooks()).build(log.events)['turns']]
 
 
 class Mapper:

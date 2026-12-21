@@ -13,6 +13,7 @@ from project_manager.l0.install_layout import InstallLayout
 from project_manager.l0.tab_activity import TabActivity
 from project_manager.l0.work_ledger import WorkLedger
 from project_manager.l1.work_view import WorkView
+from project_manager.l2.agent_kinds import AgentKinds
 from project_manager.l2.chief_mcp import ChiefMcp
 
 
@@ -24,7 +25,7 @@ def main() -> int:
         return 1
     root = os.environ.get('OVERSEER_PROJECTS_ROOT') or os.getcwd()
     ledger = WorkLedger(data / 'work')
-    ChiefMcp(ledger, WorkView(ledger, TabActivity(data / 'work', ledger.locked)), chief, root).run()
+    ChiefMcp(ledger, WorkView(ledger, TabActivity(data / 'work', ledger.locked, AgentKinds().process_names())), chief, root).run()
     return 0
 
 

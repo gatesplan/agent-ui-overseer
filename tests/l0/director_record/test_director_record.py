@@ -6,7 +6,7 @@ from project_manager.l0.director_record import DirectorRecord
 
 
 def record(tmp_path) -> DirectorRecord:
-    return DirectorRecord(tmp_path / 'director')
+    return DirectorRecord(tmp_path / 'director', ('low', 'medium', 'high', 'xhigh', 'max'))
 
 
 # 목표 파일이 없으면 사용자가 정한 디렉터 목표를 돌려준다. 읽기만으로는 폴더를 만들지 않는다
@@ -215,7 +215,7 @@ def test_unreviewed_experiences_since_last_review(tmp_path):
     with pytest.raises(ValueError):
         r.mark_reviewed('M-1')
     # 다시 읽어도 남아 있다
-    assert [x['id'] for x in DirectorRecord(tmp_path / 'director').unreviewed()] == ['E-4']
+    assert [x['id'] for x in DirectorRecord(tmp_path / 'director', ('low', 'medium', 'high', 'xhigh', 'max')).unreviewed()] == ['E-4']
 
 
 # 화면이 그릴 것을 한 번에

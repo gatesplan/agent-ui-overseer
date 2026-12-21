@@ -9,7 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'src'))
 
-from project_manager.l1.hook_installer import HookInstaller  # noqa: E402
+from project_manager.l3.hook_installer import HookInstaller  # noqa: E402
 
 if __name__ == '__main__':
     sys.exit(HookInstaller.main())

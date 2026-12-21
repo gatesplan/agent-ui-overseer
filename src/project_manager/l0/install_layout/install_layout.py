@@ -1,4 +1,5 @@
 import os
+import sys
 from pathlib import Path
 
 # 설치한 패키지 안에서 화면, 규약, 실행 스크립트가 놓이는 폴더. wheel 을 만들 때 저장소의 것을 여기로 옮겨 담는다(pyproject)
@@ -33,10 +34,18 @@ class InstallLayout:
     def task_protocol(self) -> Path:
         return self.root / ('task-protocol.md' if self.installed else 'docs/task-protocol.md')
 
-    # Claude Code 훅으로 등록하는 실행 스크립트
+    # CLI 훅으로 거는 실행 스크립트
     @property
     def hook_script(self) -> Path:
         return self.root / 'scripts' / 'capture_hook.py'
+
+    # 훅 스크립트를 띄우는 명령 [python, 스크립트]. 이 패키지가 설치된 환경의 python 을 직접 가리킨다
+    # 화면 없는 pythonw 로 돌고 있어도 python 으로 건다. 훅의 출력을 CLI 가 읽는다
+    @property
+    def hook_command(self) -> list[str]:
+        exe = Path(sys.executable)
+        python = exe.with_name('python.exe') if exe.name.lower() == 'pythonw.exe' else exe
+        return [str(python), str(self.hook_script)]
 
     # 패널 세션에 붙이는 결정 아카이브 조회 MCP 서버
     @property

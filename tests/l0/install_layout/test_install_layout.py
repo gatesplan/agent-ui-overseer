@@ -26,3 +26,11 @@ def test_data_folder_from_env_or_home(monkeypatch, tmp_path):
     assert InstallLayout.data() == tmp_path
     monkeypatch.delenv('OVERSEER_DATA')
     assert InstallLayout.data().name == '.overseer'
+
+
+def test_hook_command_uses_console_python_not_pythonw(tmp_path, monkeypatch):
+    import sys
+    monkeypatch.setattr(sys, 'executable', str(tmp_path / 'Scripts' / 'pythonw.exe'))
+    command = InstallLayout().hook_command
+    assert command[0] == str(tmp_path / 'Scripts' / 'python.exe')
+    assert command[1].endswith('capture_hook.py')

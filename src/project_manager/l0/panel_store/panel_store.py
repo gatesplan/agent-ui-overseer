@@ -27,10 +27,14 @@ create table if not exists tab_models (
   tab_id text primary key,
   model text not null
 );
+create table if not exists tab_agents (
+  tab_id text primary key,
+  agent text not null
+);
 '''
 
 
-# 이 컴퓨터의 패널 상태. 열린 탭, 탭에서 고른 모델, 보낸 메시지, 작성 중 초안을 SQLite 에 둔다
+# 이 컴퓨터의 패널 상태. 열린 탭, 탭에서 고른 에이전트 종류와 모델, 보낸 메시지, 작성 중 초안을 SQLite 에 둔다
 # 사안과 결정은 프로젝트의 것이라 여기 두지 않는다(ProjectJournal)
 class PanelStore:
     def __init__(self, path: str | Path):
@@ -70,6 +74,19 @@ class PanelStore:
     def tab_model(self, tab_id: str) -> str | None:
         row = self.db.execute('select model from tab_models where tab_id = ?', (tab_id,)).fetchone()
         return row['model'] if row else None
+
+    # 탭에서 고른 에이전트 종류(claude, agy). None 이면 고른 것을 지운다(기본 종류로 뜬다)
+    def set_tab_agent(self, tab_id: str, agent: str | None) -> None:
+        with self.db:
+            if agent is None:
+                self.db.execute('delete from tab_agents where tab_id = ?', (tab_id,))
+            else:
+                self.db.execute('insert into tab_agents (tab_id, agent) values (?, ?) '
+                                'on conflict(tab_id) do update set agent = excluded.agent', (tab_id, agent))
+
+    def tab_agent(self, tab_id: str) -> str | None:
+        row = self.db.execute('select agent from tab_agents where tab_id = ?', (tab_id,)).fetchone()
+        return row['agent'] if row else None
 
     # 보낸 메시지를 남기고 메시지 ID 를 돌려준다. 거기 담긴 결정은 프로젝트 기록에 따로 쓴다
     def add_message(self, tab_id: str, text: str) -> int:

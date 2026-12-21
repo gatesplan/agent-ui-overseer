@@ -2,6 +2,7 @@ import importlib
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from .agent_kinds import AgentKind as AgentKind, AgentKinds as AgentKinds
     from .agent_tab import AgentTab as AgentTab
     from .capture_hook import CaptureHook as CaptureHook
     from .chief_mcp import ChiefMcp as ChiefMcp
@@ -12,6 +13,8 @@ if TYPE_CHECKING:
 
 # 층 표면. 이름 -> 모듈 경로. 지연 로드. lnt doc 이 생성한다
 _EXPORTS = {
+    "AgentKind": "agent_kinds",
+    "AgentKinds": "agent_kinds",
     "AgentTab": "agent_tab",
     "CaptureHook": "capture_hook",
     "ChiefMcp": "chief_mcp",

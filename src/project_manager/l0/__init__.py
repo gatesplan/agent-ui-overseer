@@ -2,20 +2,22 @@ import importlib
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from .account_probe import AccountProbe as AccountProbe
+    from .agent_launch import AgentLaunch as AgentLaunch
+    from .agent_setup import AgentSetup as AgentSetup
     from .capture_log import CaptureLog as CaptureLog
     from .conda_envs import CondaEnvs as CondaEnvs
     from .director_record import DirectorRecord as DirectorRecord
+    from .headless_dialect import HeadlessDialect as HeadlessDialect
     from .headless_log import HeadlessLog as HeadlessLog
+    from .hook_dialect import HookDialect as HookDialect, HookEvent as HookEvent
     from .install_layout import InstallLayout as InstallLayout
     from .item import Item as Item
     from .launch_env import LaunchEnv as LaunchEnv
-    from .model_catalog import ModelCatalog as ModelCatalog
     from .module_map import ModuleMap as ModuleMap
     from .nn_diagrams import NnDiagrams as NnDiagrams
     from .panel_store import PanelStore as PanelStore
-    from .permission_gate import PermissionGate as PermissionGate
     from .pipe_process import PipeProcess as PipeProcess
-    from .plan_usage import PlanUsage as PlanUsage
     from .project_finder import ProjectFinder as ProjectFinder
     from .project_journal import ProjectJournal as ProjectJournal
     from .project_key import ProjectKey as ProjectKey
@@ -23,26 +25,28 @@ if TYPE_CHECKING:
     from .pty_wire import PtyWire as PtyWire
     from .record_store import RecordStore as RecordStore
     from .tab_activity import TabActivity as TabActivity
-    from .transcript_reader import TranscriptReader as TranscriptReader
-    from .turn_builder import TurnBuilder as TurnBuilder
+    from .transcript import Transcript as Transcript
     from .work_ledger import WorkLedger as WorkLedger
 
 # 층 표면. 이름 -> 모듈 경로. 지연 로드. lnt doc 이 생성한다
 _EXPORTS = {
+    "AccountProbe": "account_probe",
+    "AgentLaunch": "agent_launch",
+    "AgentSetup": "agent_setup",
     "CaptureLog": "capture_log",
     "CondaEnvs": "conda_envs",
     "DirectorRecord": "director_record",
+    "HeadlessDialect": "headless_dialect",
     "HeadlessLog": "headless_log",
+    "HookDialect": "hook_dialect",
+    "HookEvent": "hook_dialect",
     "InstallLayout": "install_layout",
     "Item": "item",
     "LaunchEnv": "launch_env",
-    "ModelCatalog": "model_catalog",
     "ModuleMap": "module_map",
     "NnDiagrams": "nn_diagrams",
     "PanelStore": "panel_store",
-    "PermissionGate": "permission_gate",
     "PipeProcess": "pipe_process",
-    "PlanUsage": "plan_usage",
     "ProjectFinder": "project_finder",
     "ProjectJournal": "project_journal",
     "ProjectKey": "project_key",
@@ -50,8 +54,7 @@ _EXPORTS = {
     "PtyWire": "pty_wire",
     "RecordStore": "record_store",
     "TabActivity": "tab_activity",
-    "TranscriptReader": "transcript_reader",
-    "TurnBuilder": "turn_builder",
+    "Transcript": "transcript",
     "WorkLedger": "work_ledger",
 }
 __all__ = list(_EXPORTS)
