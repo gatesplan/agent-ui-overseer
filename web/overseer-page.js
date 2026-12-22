@@ -2,18 +2,21 @@
 // 맨 윗줄에 같은 레벨의 카드(디렉터, 팩토리)가 나란히 놓인다
 // 디렉터 카드 안의 아이콘 단추가 기억과 경험, 치프 목록, 스케쥴러를 카드 안에 펼친다
 // 디렉터 카드 아래에는 디렉터 세션의 커맨드 패널이 온다. app.js 가 탭 화면의 커맨드 패널(#main)을 그 자리(#ov-cmd)로 옮겨 그린다
-// 팩토리 카드 아래에는 태스크 세션 타입 칸이 깔린다
+// 팩토리 카드 아래에는 태스크 세션 칸이 깔린다. 목업에서는 그 아래에 태스크 세션 타입 칸(예시)도 깔린다
 // app.js 보다 먼저 읽힌다. app.js 의 전역(esc)은 함수 안에서만 쓴다
 // 예시(mock-overseer.js)를 바탕으로 그린다. 패널 서버가 디렉터 기록을 내주면 디렉터 카드의 목표, 모델·에포트, 기억, 경험, 치프는 그것으로 바꾼다
 // 치프 목록은 서버의 작업 기록(/api/work)으로 그린다: 치프마다 상태, 지금 하는 작업, 진행 중인 작업과 태스크 수
 // 치프 줄을 누르면 그 아래에 맡은 일, 작업, 태스크, 세션 진행이 펼쳐진다
-// 스케쥴러와 팩토리는 아직 서버에 이어지지 않아 예시 그대로다
+// 팩토리 카드와 태스크 세션 칸은 서버의 작업 기록으로 그린다. 칸 하나가 치프가 연 태스크 세션 하나다
+// 스케쥴러는 아직 서버에 이어지지 않아 예시 그대로다. 태스크 세션 타입은 서버에 없어 서버의 작업 기록을 그릴 때는 빼고 그린다
 
 const OV = {
   // 펼친 경험 줄. '카드 key:번호'
   open: new Set(),
   // 펼친 태스크 세션 타입. 한 번에 하나
   type: null,
+  // 펼친 태스크 세션 칸(T-n). 한 번에 하나
+  task: null,
   // 입력칸에 쓰던 글. 다시 그려도 남는다. { 칸 이름: 글 }. 스케쥴러 등록 칸은 'sched:카드 key:칸'
   draft: {},
   // 카드마다 켠 아이콘 단추. { 카드 key: Set(단추 key) }. 처음에는 모두 꺼져 있다
@@ -93,13 +96,16 @@ async function ovLogLoad(key) {
   }
 }
 
-// 예시 카드에 서버가 내준 디렉터 기록을 덮는다. 받은 기록이 없으면 예시 그대로
+// 예시 카드에 서버가 내준 디렉터 기록과 작업 기록을 덮는다. 받은 것이 없으면 예시 그대로
 function ovUnits(data) {
   const d = OV.live;
-  if (!d) return data.units;
-  return data.units.map(u => u.key !== 'director' ? u : {
-    ...u, live: true, goals: d.goals, model: d.settings.model, effort: d.settings.effort,
-    memory: d.memory, experience: d.experience, chiefs: OV.work ? OV.work.chiefs : d.chiefs,
+  return data.units.map(u => {
+    if (u.key === 'factory') return OV.work ? { ...u, live: true, tasks: OV.work.tasks, types: null } : u;
+    if (u.key !== 'director' || !d) return u;
+    return {
+      ...u, live: true, goals: d.goals, model: d.settings.model, effort: d.settings.effort,
+      memory: d.memory, experience: d.experience, chiefs: OV.work ? OV.work.chiefs : d.chiefs,
+    };
   });
 }
 
@@ -137,7 +143,8 @@ function renderOverseer() {
 
 // 같은 레벨 카드 하나. 아이콘 단추와 단추가 여는 것(기억과 경험, 치프 목록, 스케쥴러)은 카드 안에 단추 순서대로 쌓인다
 // 아이콘 단추가 있는 카드는 단추를 켜야 그 내용이 보인다. 단추가 없는 카드는 가진 것을 늘 보인다
-// 카드 이름은 라벨(DIRECTOR 등)로 대신하고, 목표(없으면 맡은 일)는 라벨을 누르면 풍선으로 뜬다. 카드 아래에는 태스크 세션 타입
+// 카드 이름은 라벨(DIRECTOR 등)로 대신하고, 목표(없으면 맡은 일)는 라벨을 누르면 풍선으로 뜬다
+// 태스크 세션이 있는 카드(팩토리)는 카드 안에 상태별 수를, 카드 아래에 태스크 세션 칸을 놓는다. 그 아래에 태스크 세션 타입
 function ovUnit(u) {
   const types = u.types;
   const on = OV.tools[u.key] ||= new Set();
@@ -155,7 +162,9 @@ function ovUnit(u) {
       ${OV.role === u.key ? `<div class="ov-role-tip" role="tooltip">${u.goals ? `<div class="ov-tip-head">목표</div><ol class="ov-goals">${u.goals.map(g => `<li>${esc(g)}</li>`).join('')}</ol>` : `<div class="ov-tip-head">맡은 일</div>${esc(u.role)}`}</div>` : ''}
       ${u.tools ? `<div class="ov-tools">${u.tools.filter(k => OV_TOOLS[k]).map(k => `<button class="ov-tool ${on.has(k) ? 'on' : ''}" type="button" data-ov-tool="${esc(k)}" data-ov-unit="${esc(u.key)}" aria-pressed="${on.has(k)}">${OV_TOOLS[k][1]}<span>${esc(OV_TOOLS[k][0])}</span></button>`).join('')}</div>` : ''}
       ${shown ? `<div class="ov-parts">${shown}</div>` : ''}
+      ${u.tasks ? ovTaskStats(u.tasks) : ''}
     </section>
+    ${u.tasks ? ovTaskCards(u.tasks) : ''}
     ${types ? `<div class="ov-sub-head">태스크 세션 타입<b>${types.length}</b></div>
     <div class="ov-types">${types.map(ovType).join('')}</div>` : ''}`;
 }
@@ -332,6 +341,59 @@ document.addEventListener('input', e => {
   if (t) OV.draft[t.dataset.ovDraft] = t.value;
 });
 
+// 팩토리 카드 안: 태스크를 상태별로 센다. 일하는 중은 지금 턴을 도는 세션
+function ovTaskStats(tasks) {
+  const n = f => tasks.filter(f).length;
+  const stat = (label, count, cls) => `<span class="ov-tstat ${cls}"><span>${label}</span><b>${count}</b></span>`;
+  return `<div class="ov-tstats">${stat('일하는 중', n(t => t.state === 'working'), 'working')}${stat('진행 중', n(t => t.status === 'open'), '')}${
+    stat('보고함', n(t => t.status === 'reported'), '')}${stat('닫힘', n(t => t.status === 'closed'), 'closed')}</div>`;
+}
+
+// 태스크 세션 칸: 진행 중, 보고함, 닫힘 순으로, 같은 상태끼리는 최근 것부터. 닫힌 것은 최근 OV_CLOSED_SHOWN 개만
+const OV_CLOSED_SHOWN = 12;
+const OV_TASK_RANK = { open: 0, reported: 1, closed: 2 };
+function ovTaskCards(tasks) {
+  const list = [...tasks].sort((a, b) => (OV_TASK_RANK[a.status] ?? 3) - (OV_TASK_RANK[b.status] ?? 3) || String(b.at).localeCompare(String(a.at)));
+  const closed = list.filter(t => t.status === 'closed');
+  const shown = [...list.filter(t => t.status !== 'closed'), ...closed.slice(0, OV_CLOSED_SHOWN)];
+  const cut = closed.length > OV_CLOSED_SHOWN ? `<span class="ov-root">닫힌 ${closed.length}개 중 최근 ${OV_CLOSED_SHOWN}개</span>` : '';
+  return `<div class="ov-sub-head">태스크 세션<b>${tasks.length}</b>${cut}</div>
+  ${shown.length ? `<div class="ov-types ov-tcards">${shown.map(ovTaskCard).join('')}</div>` : '<div class="ov-none">아직 치프가 연 태스크가 없다</div>'}`;
+}
+
+// 태스크 세션 칸 하나. 평소에는 상태 점, 번호, 프로젝트. 누르면 다음 줄 전체로 커져 치프, 작업, 폴더, 지시와 보고, 세션 진행이 보인다
+// 다른 칸은 순서를 지킨다: 누른 칸 앞의 칸은 그 줄에 남고, 뒤의 칸은 펼친 칸 아래로 간다
+const OV_TASK_DOT = { working: 'working', waiting: 'waiting', idle: 'idle', off: 'exited' };
+function ovTaskCard(t) {
+  const open = OV.task === t.id;
+  const key = `task:${t.id}`;
+  const project = String(t.project).split(/[\\/]/).filter(Boolean).pop();
+  const state = `${OV_TASK_STATE[t.status] || t.status} · ${OV_CHIEF_STATE[t.state] || t.state}`;
+  const job = OV.work?.jobs.find(j => j.id === t.job);
+  return `<div class="ov-t ov-tc s-${esc(t.status)} ${open ? 'open' : ''}">
+    <div class="ov-t-in">
+      <div class="ov-tc-line">
+        <button class="ov-tc-toggle" type="button" data-ov-tcard="${esc(t.id)}" aria-expanded="${open}" title="${esc(`${t.chief} · ${t.job} · ${state}`)}">
+          <span class="dot ${OV_TASK_DOT[t.state] || 'idle'}"></span><b class="ov-job-id">${esc(t.id)}</b><span class="ov-t-name">${esc(project)}</span>
+        </button>
+        ${open ? `<span class="ov-job-state">${esc(state)}</span><span class="spacer"></span>
+        <button type="button" class="ov-log-btn ${OV.log?.key === key ? 'on' : ''}" data-ov-log="${esc(key)}">세션 진행</button>` : ''}
+      </div>
+      ${open ? `<dl class="ov-t-body">
+        <dt>치프</dt><dd>${esc(t.chief)}</dd>
+        <dt>작업</dt><dd class="ov-tc-job"><b class="ov-job-id">${esc(t.job)}</b>${job ? ` ${esc(job.instruction)}` : ''}</dd>
+        <dt>폴더</dt><dd class="ov-tc-path">${esc(t.project)}</dd>
+        <dt>연 때</dt><dd>${esc(ovTime(t.at, true))}${t.updated && t.updated !== t.at ? ` · 마지막 변경 ${esc(ovTime(t.updated, true))}` : ''}</dd>
+      </dl>
+      ${OV.log?.key === key ? ovLog(OV.log) : ''}
+      <div class="ov-tc-thread">
+        <div class="ov-msg"><div class="ov-msg-head">치프 지시<span>${esc(ovTime(t.at))}</span></div><div class="ov-msg-text">${esc(t.instruction)}</div></div>
+        ${ovThread(t.followups || [], t.reports || [], f => ['치프 이어서', ''], r => [r.error ? '태스크 실패' : '태스크 보고', r.error ? 'warn' : ''])}
+      </div>` : ''}
+    </div>
+  </div>`;
+}
+
 // 태스크 세션 타입 칸. 평소에는 이름만, 누르면 두 칸 폭으로 커져 세부가 보인다
 function ovType(t) {
   const open = OV.type === t.key;
@@ -352,8 +414,9 @@ function ovType(t) {
 // 아래로는 내용 높이만큼 칸을 차지한다. 칸 높이가 정해진 그리드라 몇 칸인지 재서 정한다
 // 한 번에 한 칸만 펼치므로, 펼친 칸의 줄과 열은 모두 접혀 있을 때의 자리로 셈한다. 나머지 칸은 빈자리를 채운다
 // 2열(휴대폰)에서는 펼친 칸이 한 줄을 다 쓴다. 제자리에 두면 같은 줄의 왼쪽 칸이 밀려 내려가니 다음 빈 줄로 보낸다
+// 태스크 세션 칸은 줄 높이가 내용을 따르는 그리드라 여기서 재지 않는다(style.css 의 .ov-tcards)
 function ovFitTypes() {
-  document.querySelectorAll('#ov-page .ov-t.open').forEach(card => {
+  document.querySelectorAll('#ov-page .ov-t.open:not(.ov-tc)').forEach(card => {
     const grid = card.parentElement;
     const cols = getComputedStyle(grid).gridTemplateColumns.split(' ').length;
     const i = [...grid.children].indexOf(card);
@@ -407,7 +470,7 @@ function ovClick(e) {
   if (r) { OV.role = OV.role === r.dataset.ovRole ? null : r.dataset.ovRole; return true; }
   // 모델·에포트: 단추로 창을 열고 닫는다. 모델과 에포트를 골라도 창은 열어 둔다
   const mb = e.target.closest('[data-ov-menu]');
-  if (mb) { OV.menu = OV.menu === mb.dataset.ovMenu ? null : mb.dataset.ovMenu; return true; }
+  if (mb) { OV.menu = OV.menu === mb.dataset.ovMenu ? null : mb.dataset.ovMenu; if (OV.menu) refreshModels(); return true; }
   const mm = e.target.closest('[data-ov-model]');
   if (mm) { ovPick(mm.dataset.ovUnit, { model: mm.dataset.ovModel }); return true; }
   const me = e.target.closest('[data-ov-effort]');
@@ -436,6 +499,8 @@ function ovClick(e) {
   if (e.target.closest('.ov-chief-detail')) return false;
   const ch = e.target.closest('[data-ov-chief]');
   if (ch) { OV.chief = OV.chief === ch.dataset.ovChief ? null : ch.dataset.ovChief; return true; }
+  const tc = e.target.closest('[data-ov-tcard]');
+  if (tc) { OV.task = OV.task === tc.dataset.ovTcard ? null : tc.dataset.ovTcard; return true; }
   const t = e.target.closest('[data-ov-type]');
   if (t) { OV.type = OV.type === t.dataset.ovType ? null : t.dataset.ovType; return true; }
   const b = e.target.closest('[data-ov-tool]');

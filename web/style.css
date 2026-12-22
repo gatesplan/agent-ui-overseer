@@ -344,6 +344,27 @@ code { font-family: var(--font-mono); font-size: .9em; padding: 0 4px; backgroun
 .ov-task-line { display: flex; align-items: center; gap: 8px; }
 .ov-task-project { font-weight: 600; }
 .ov-task.s-closed { opacity: .7; }
+/* 팩토리 카드 안: 태스크 상태별 수 */
+.ov-tstats { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+.ov-tstat { display: flex; align-items: baseline; gap: 10px; padding: 5px 12px; border: 1px solid var(--line); background: var(--panel); }
+.ov-tstat span { font: 0.786em var(--font-display); letter-spacing: .06em; color: var(--muted); }
+.ov-tstat b { font: 600 1em var(--font-mono); }
+.ov-tstat.working b { color: var(--accent); }
+.ov-tstat.closed b { color: var(--muted); }
+/* 태스크 세션 칸. 칸 모양은 태스크 세션 타입 칸(.ov-t)을 따르고, 펼치면 한 줄을 다 쓴다 */
+.ov-tcards { grid-auto-rows: minmax(40px, auto); grid-auto-flow: row; margin-bottom: 4px; }
+.ov-tc { cursor: default; }
+.ov-tc.open { grid-column: 1 / -1; }
+.ov-tc.s-closed:not(.open) { opacity: .6; }
+.ov-tc-line { display: flex; align-items: center; gap: 8px; min-width: 0; height: 20px; }
+.ov-tc-toggle { display: flex; align-items: center; gap: 8px; flex: 1 1 auto; min-width: 0; height: 20px; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.ov-tc.open .ov-tc-toggle { flex: none; }
+.ov-tc .ov-t-name { min-width: 0; }
+.ov-tc.open .ov-t-name { font-weight: 600; }
+.ov-tc-path { font: 0.929em var(--font-mono); word-break: break-all; }
+.ov-tc-job { color: var(--muted); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.ov-tc-thread { display: grid; gap: 8px; margin-top: 10px; }
+.ov-tc .ov-log { margin-top: 10px; }
 .ov-log { max-height: 26em; overflow: auto; border-top: 1px solid var(--line); margin: 4px 0 8px; font-size: 0.929em; }
 .ov-log-row { display: grid; grid-template-columns: 9em 1fr; gap: 10px; padding: 4px 2px; border-bottom: 1px solid var(--line); }
 .ov-log-kind { font: 0.857em var(--font-mono); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

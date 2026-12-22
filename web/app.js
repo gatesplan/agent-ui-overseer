@@ -842,6 +842,10 @@ function modelButton(s) {
   return `<span class="model-wrap"><button class="model-btn ${open ? 'on' : ''}" data-model-menu
     title="모델 교체. 고르면 이 탭에만 적용되고, 쉴 때 그 모델로 이어서 다시 띄운다${esc(stale)}">${esc(label)} ▾</button>${menu}</span>`;
 }
+// 모델 메뉴를 열 때마다 서버가 CLI 에 목록을 다시 묻게 한다. 지난 목록을 먼저 보이고, 바뀐 것이 있으면 models 알림으로 다시 그린다
+function refreshModels() {
+  if (LIVE) fetch('/api/models/refresh', { method: 'POST' }).catch(() => {});
+}
 function closeModelMenu() {
   ui.modelMenu = null;
   $('.model-menu')?.remove();
@@ -1513,7 +1517,7 @@ function act(e) {
     render();
     if (ui.extraOpen) document.querySelector('[data-extra]')?.focus();
   }
-  else if ('modelMenu' in t.dataset) { ui.modelMenu = ui.modelMenu === s.id ? null : s.id; render(); }
+  else if ('modelMenu' in t.dataset) { ui.modelMenu = ui.modelMenu === s.id ? null : s.id; if (ui.modelMenu) refreshModels(); render(); }
   else if (t.dataset.modelPick) { pickModel(s, t.dataset.modelPick, t.dataset.modelAgent); }
   else if (t.id === 'brand') { ui.page = 'overseer'; ui.active = null; render({ keepScroll: false }); ovLoad(); }
   else if (t.dataset.tab) { ui.page = null; ui.cur = t.dataset.tab; ui.active = null; ui.mpPin = null; ui.past = false; ui.unveil.clear(); render({ keepScroll: false }); }

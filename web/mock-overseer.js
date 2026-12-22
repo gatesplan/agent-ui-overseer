@@ -6,7 +6,9 @@
 // name 은 화면에 쓰지 않고 라벨 툴팁에만 보인다
 // goals 는 그 포지션의 목표. 라벨을 누르면 뜨는 풍선에 번호를 붙여 보인다. 목표를 아직 정하지 않은 포지션은 role(맡은 일)을 대신 보인다
 // 기억, 경험(experience), 치프, 스케쥴은 카드 안에 들어간다. 디렉터 세션과 주고받는 것은 카드 아래 커맨드 패널에서 한다
-// 카드 아래에는 태스크 세션 타입(types)이 온다. 없으면 비어 있다
+// 팩토리 카드 아래에는 태스크 세션(tasks)이, 그 아래에 태스크 세션 타입(types)이 온다. 없으면 비어 있다
+// tasks 는 패널 서버의 작업 기록(/api/work 의 tasks)과 같은 모양이다. 서버가 있으면 그것으로 바꾼다
+//   status: open(진행 중), reported(보고함), closed(닫힘). state: 세션 상태 working, waiting, idle, off
 window.MOCK_OVERSEER = {
   units: [
     {
@@ -67,6 +69,46 @@ window.MOCK_OVERSEER = {
       key: 'factory', label: 'FACTORY',
       name: '팩토리',
       role: '치프의 작업 오케스트레이션 과정에서 필요한 태스크 세션을 공급하는 공급자 역할을 담당한다',
+      tasks: [
+        {
+          id: 'T-7', chief: 'fishmathpics 그림', job: 'J-4', project: 'D:\\Projects\\fishmathpics', status: 'open', state: 'working',
+          instruction: '문제집 그림을 만들 때 글꼴 파일을 그림마다 다시 읽는다. 한 번 읽어 두고 같이 쓰도록 고치고, 그림 48장 생성 시간을 고치기 전과 견줘 보고한다.',
+          at: '2026-12-20T06:40:00+00:00', updated: '2026-12-20T06:40:00+00:00', reports: [], followups: [],
+        },
+        {
+          id: 'T-6', chief: 'fishmathpics 그림', job: 'J-4', project: 'D:\\Projects\\math-renderer', status: 'open', state: 'waiting',
+          instruction: 'fishmathpics 가 넘기는 글꼴 객체를 그대로 받을 수 있는지 렌더러 쪽 입력을 확인한다. 고칠 것이 있으면 고치기 전에 보고한다.',
+          at: '2026-12-20T06:41:00+00:00', updated: '2026-12-20T06:41:00+00:00', reports: [], followups: [],
+        },
+        {
+          id: 'T-5', chief: '오버시어 패널', job: 'J-3', project: 'C:\\Projects\\project-manager', status: 'open', state: 'working',
+          instruction: '오버시어 페이지의 팩토리 카드를 작업 기록으로 그린다.',
+          at: '2026-12-20T06:20:00+00:00', updated: '2026-12-20T06:35:00+00:00',
+          reports: [{ at: '2026-12-20T06:31:00+00:00', text: '상태: 끝남\n한 일: 태스크 칸을 그렸다\n남은 것: 닫힌 태스크가 많을 때 줄이는 방법', error: false }],
+          followups: [{ at: '2026-12-20T06:35:00+00:00', text: '닫힌 것은 최근 것만 보이게 한다.' }],
+        },
+        {
+          id: 'T-4', chief: 'math-engine 문제 생성', job: 'J-2', project: 'D:\\Projects\\math-engine', status: 'reported', state: 'off',
+          instruction: '분수 문제를 대분수로 낼지 가분수로 낼지 정하는 곳을 찾아 지금 규칙을 정리한다.',
+          at: '2026-12-20T05:10:00+00:00', updated: '2026-12-20T05:22:00+00:00',
+          reports: [{ at: '2026-12-20T05:22:00+00:00', text: '상태: 끝남\n한 일: 표기 규칙은 한 곳에서 정한다. 지금은 가분수로 낸다\n남은 것: 어느 쪽으로 낼지는 사용자 결정', error: false }],
+          followups: [],
+        },
+        {
+          id: 'T-2', chief: 'mathgate 서버', job: 'J-1', project: 'D:\\Projects\\mathgate', status: 'closed', state: 'off',
+          instruction: '로그인 세션이 30분 만에 풀리는 원인을 찾아 고친다.',
+          at: '2026-12-19T08:00:00+00:00', updated: '2026-12-19T08:30:00+00:00',
+          reports: [{ at: '2026-12-19T08:28:00+00:00', text: '상태: 끝남\n한 일: 쿠키 만료를 세션 설정과 맞췄다', error: false }],
+          followups: [],
+        },
+        {
+          id: 'T-1', chief: 'mathgate 서버', job: 'J-1', project: 'D:\\Projects\\gatesplan-auth', status: 'closed', state: 'off',
+          instruction: '인증 서버가 내주는 세션 만료 값을 확인한다.',
+          at: '2026-12-19T07:40:00+00:00', updated: '2026-12-19T07:55:00+00:00',
+          reports: [{ at: '2026-12-19T07:52:00+00:00', text: '세션이 끊겨 다시 띄웠지만 다시 끊겼다', error: true }],
+          followups: [],
+        },
+      ],
       // 팩토리가 만들 수 있는 태스크 세션 타입. agent: 띄울 에이전트, experience: 쌓인 경험 수, running: 지금 떠 있는 세션 수
       types: [
         { key: 'layout', name: '화면 레이아웃', role: '패널 화면의 배치와 스타일을 고친다', agent: 'claude', experience: 12, running: 0 },
