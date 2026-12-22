@@ -6,6 +6,7 @@ if TYPE_CHECKING:
     from .agent_launch import AgentLaunch as AgentLaunch
     from .agent_setup import AgentSetup as AgentSetup
     from .capture_log import CaptureLog as CaptureLog
+    from .card_action import CardAction as CardAction
     from .conda_envs import CondaEnvs as CondaEnvs
     from .director_record import DirectorRecord as DirectorRecord
     from .headless_dialect import HeadlessDialect as HeadlessDialect
@@ -26,7 +27,7 @@ if TYPE_CHECKING:
     from .record_store import RecordStore as RecordStore
     from .tab_activity import TabActivity as TabActivity
     from .transcript import Transcript as Transcript
-    from .work_ledger import WorkLedger as WorkLedger
+    from .work_ledger import SessionKey as SessionKey, WorkLedger as WorkLedger
 
 # 층 표면. 이름 -> 모듈 경로. 지연 로드. lnt doc 이 생성한다
 _EXPORTS = {
@@ -34,6 +35,7 @@ _EXPORTS = {
     "AgentLaunch": "agent_launch",
     "AgentSetup": "agent_setup",
     "CaptureLog": "capture_log",
+    "CardAction": "card_action",
     "CondaEnvs": "conda_envs",
     "DirectorRecord": "director_record",
     "HeadlessDialect": "headless_dialect",
@@ -53,6 +55,7 @@ _EXPORTS = {
     "ProjectSpec": "project_spec",
     "PtyWire": "pty_wire",
     "RecordStore": "record_store",
+    "SessionKey": "work_ledger",
     "TabActivity": "tab_activity",
     "Transcript": "transcript",
     "WorkLedger": "work_ledger",

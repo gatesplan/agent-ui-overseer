@@ -15,40 +15,6 @@ from project_manager.l2.agent_tab import AgentTab
 CLAUDE = {'agent': 'claude', 'launch': ClaudeLaunch(), 'hooks': ClaudeHooks()}
 
 
-def test_child_env_drops_session_markers_and_uv_venv():
-    venv = os.path.join('C:\\', 'Projects', 'project-manager', '.venv')
-    conda = os.path.join('C:\\', 'conda', 'envs', 'py310')
-    environ = {
-        'PATH': os.pathsep.join([os.path.join(venv, 'Scripts'), conda, os.path.join('C:\\', 'Windows')]),
-        'VIRTUAL_ENV': venv, 'UV': 'uv.exe', 'UV_RUN_RECURSION_DEPTH': '1',
-        'CLAUDECODE': '1', 'CLAUDE_CODE_CHILD_SESSION': '1',
-        'CONDA_DEFAULT_ENV': 'py310', 'HOME': 'h',
-    }
-    env = AgentTab.child_env(environ, ClaudeLaunch(), 'tab1', 'C:\\p')
-    assert env['PATH'].split(os.pathsep) == [conda, os.path.join('C:\\', 'Windows')]
-    for key in ('VIRTUAL_ENV', 'UV', 'UV_RUN_RECURSION_DEPTH', 'CLAUDECODE', 'CLAUDE_CODE_CHILD_SESSION'):
-        assert key not in env
-    assert env['CONDA_DEFAULT_ENV'] == 'py310'
-    assert (env['OVERSEER_TAB'], env['OVERSEER_PROJECT']) == ('tab1', 'C:\\p')
-    # 원래 환경은 건드리지 않는다
-    assert 'VIRTUAL_ENV' in environ
-
-
-def test_child_env_without_venv_keeps_path():
-    env = AgentTab.child_env({'PATH': 'a;b'}, ClaudeLaunch(), 't')
-    assert env['PATH'] == 'a;b'
-    assert 'OVERSEER_PROJECT' not in env
-
-
-# 패널 탭 안에서 다시 띄운 서버는 그 탭의 표식을 물려받는다. 탭 밖에서 띄우는 claude 에는 넘기지 않는다
-def test_child_env_without_tab_drops_inherited_tab_marks():
-    environ = {'PATH': 'a', 'OVERSEER_TAB': 'old', 'OVERSEER_PROJECT': 'C:\\old', 'OVERSEER_PORT': '47310'}
-    env = AgentTab.child_env(environ, ClaudeLaunch())
-    assert 'OVERSEER_TAB' not in env and 'OVERSEER_PROJECT' not in env
-    assert env['OVERSEER_PORT'] == '47310'
-    assert AgentTab.child_env(environ, ClaudeLaunch(), 'new')['OVERSEER_TAB'] == 'new'
-
-
 # 탭 't' 가 프로젝트에서 세션 1 을 받고, 응답(turns)이 온 캡처 기록
 def setup(tmp_path, *turns):
     captures = tmp_path / 'captures'
@@ -159,31 +125,12 @@ def test_sync_records_moves_approved_keep_items_once(tmp_path):
     assert [(r['ref'], r['text'], r['note']) for r in tab.state()['records']] == [('D-1', '가격은 새 값으로', ''), ('W-1', '사안: 결정 단위', '카드와 섞지 말 것')]
 
     journal.add_decisions([('1S-1-5', 'approve', '')])
-    tab.sync_records()
-    tab.sync_records()
+    tab.decisions.sync_records(tab._build())
+    tab.decisions.sync_records(tab._build())
     rows = {r['ref']: r for r in tab.state()['records']}
     assert set(rows) == {'D-1', 'W-1', 'D-2'}
     assert rows['D-1']['status'] == 'replaced' and rows['D-2']['replaces'] == 'D-1'
     assert rows['D-2']['item_id'] == '1S-1-5' and rows['D-2']['tab_id'] == 't'
-
-
-def test_close_held_and_takeover_of_held_item(tmp_path):
-    turn1 = [{'kind': '제안', 'title': '전역 상태 분리', 'body': ''}, {'kind': '질문', 'title': '로그 위치', 'body': ''}]
-    turn2 = [{'kind': '제안', 'title': '전역 상태 분리, 범위 줄여서', 'body': '', 'parent': '1S-1-1'}]
-    captures, project, store = setup(tmp_path, turn1, turn2)
-    tab = AgentTab('t', project, '', store, captures, **CLAUDE)
-    tab.journal.add_decisions([('1S-1-1', 'hold', ''), ('1S-1-2', 'hold', '')])
-    assert tab.held() == {'1S-1-1', '1S-1-2'}
-
-    # 이어받은 사안을 처리하면 원래 보류 사안을 닫는다
-    assert tab.takeovers([('1S-2-1', 'approve', '')]) == [('1S-1-1', 'close', '#1S-2-1 로 이어짐')]
-    # 보류 사안 자체를 같이 처리하면 닫지 않는다
-    assert tab.takeovers([('1S-2-1', 'approve', ''), ('1S-1-1', 'reject', '')]) == []
-
-    # 보류함에서 닫기는 보류 중인 것만
-    assert tab.close_held(['1S-1-2', '1S-2-1']) == ['1S-1-2']
-    assert tab.sent()['1S-1-2']['action'] == 'close'
-    assert tab.held() == {'1S-1-1'}
 
 
 def test_clear_saves_decisions_locally_holds_rest_and_types_clear(tmp_path):
@@ -196,7 +143,7 @@ def test_clear_saves_decisions_locally_holds_rest_and_types_clear(tmp_path):
     held = asyncio.run(tab.clear([('1S-1-1', 'approve', ''), ('1S-1-3', 'approve', '')]))
     # 처리하지 않은 사안은 보류로 넘긴다
     assert held == ['1S-1-2']
-    assert {k: v['action'] for k, v in tab.sent().items()} == {'1S-1-1': 'approve', '1S-1-3': 'approve', '1S-1-2': 'hold'}
+    assert {k: v['action'] for k, v in tab.state()['sent'].items()} == {'1S-1-1': 'approve', '1S-1-3': 'approve', '1S-1-2': 'hold'}
     # 에이전트에게 메시지는 가지 않는다
     assert store.last_message('t') is None
     # 승인한 보존 사안은 기록이 된다

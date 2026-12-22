@@ -139,7 +139,7 @@ def test_rest_reviews_new_experience_then_clears_when_that_turn_ends(tmp_path):
                  'items': [{'kind': '보고', 'title': '정리 끝', 'body': ''}]})
     assert asyncio.run(tab.rest()) == 'clear'
     assert tab.pty.typed[2:] == ['/clear', '\r']
-    assert tab.sent() == {}
+    assert tab.state()['sent'] == {}
 
     # 비운 뒤로는 새 턴이 생기기 전까지 다시 비우지 않는다
     assert asyncio.run(tab.rest()) is None

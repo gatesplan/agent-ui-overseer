@@ -6,6 +6,7 @@
 - agent_launch: CLI 세션을 띄울 실행 인자와 환경, 패널 장치(훅, MCP)를 붙이는 방법을 정의한 인터페이스
 - agent_setup: CLI가 패널과 함께 쓸 준비가 됐는지 점검하고 갖추는 방법을 정의한 인터페이스
 - capture_log: 탭의 훅 기록 파일을 받아 새로 붙은 사건을 돌려준다
+- card_action: 사용자가 사안 카드에 내리는 처리의 종류를 나타내는 자료형
 - conda_envs: 이 컴퓨터의 conda 환경 목록을 알려 준다
 - director_record: 디렉터의 기록(목표, 기억, 경험, 설정)과 디렉터가 조직한 치프를 디렉터 폴더에 지킨다
 - headless_dialect: 헤드리스 CLI에 넣을 입력 줄과 출력 줄의 뜻을 정의한 인터페이스
@@ -31,7 +32,9 @@
 ## l1
 - antigravity_cli: 패널과 CLI 사이 계약의 Antigravity CLI(agy) 구현
 - archive_query: 결정 아카이브에 대한 물음을 받아 에이전트가 읽을 답 글을 돌려준다
+- child_env: 서버의 환경 변수를 받아 자식 CLI 에 줄 환경을 돌려준다
 - claude_code: 패널과 CLI 사이 계약의 Claude Code 구현
+- item_decisions: 사용자가 사안에 내린 처리를 받아 세션 이력과 결정 아카이브에 남긴다
 - item_splitter: 에이전트 응답을 사안 단위로 나눈다
 - map_watcher: 화면이 연 프로젝트들의 모듈 지도를 최신으로 지킨다
 - pty_link: 보관 프로세스에 붙어, 그 안의 터미널과 헤드리스 세션을 패널 서버에서 쓰게 한다
@@ -51,6 +54,7 @@
 - pty_host: 패널 서버가 꺼져도 탭들의 CLI 터미널과 치프·태스크의 헤드리스 CLI 를 열어 둔다
 
 ## l3
+- account_watcher: CLI 계정마다 사용량과 모델 목록을 최신으로 지키고, 고른 모델과 에포트를 받는지 알려 준다
 - director_tab: 디렉터 설정과 기록을 받아, 설정대로 돌고 쉬는 동안 경험을 정리하며 맥락을 비워도 대화가 이어지고 치프 보고를 새 입력으로 받는 디렉터 세션 탭을 내준다
 - hook_installer: 에이전트 CLI 마다 패널과 함께 쓸 준비를 갖추고 풀며 점검한다
 - tab_manager: 프로젝트 폴더를 받아 그 폴더에 하나뿐인 탭을 돌려준다

@@ -1,6 +1,6 @@
 import pytest
 
-from project_manager.l0.work_ledger import WorkLedger
+from project_manager.l0.work_ledger import SessionKey, WorkLedger
 
 
 # 작업을 맡기면 치프에게 갈 지시 글이 생기고, 보고하면 디렉터에게 갈 보고 글이 생긴다
@@ -113,3 +113,10 @@ def test_reads_wait_for_the_lock_and_never_fall_back_to_empty(tmp_path):
     w.path.write_text('{broken', encoding='utf-8')
     with pytest.raises(ValueError):
         w.jobs()
+
+
+# 이름에 구분 글자가 들어 있어도 이름 그대로 돌려준다. 다른 쪽 이름표나 디렉터면 None
+def test_session_key_reads_back_what_it_made():
+    assert SessionKey.chief('화면:웹') == 'chief:화면:웹' and SessionKey.chief_of('chief:화면:웹') == '화면:웹'
+    assert SessionKey.task('T-3') == 'task:T-3' and SessionKey.task_of('task:T-3') == 'T-3'
+    assert SessionKey.chief_of('task:T-3') is None and SessionKey.task_of(WorkLedger.DIRECTOR) is None

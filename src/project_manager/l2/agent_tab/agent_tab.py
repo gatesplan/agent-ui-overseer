@@ -16,21 +16,13 @@ from ...l0.panel_store import PanelStore
 from ...l0.project_journal import ProjectJournal
 from ...l0.project_key import ProjectKey
 from ...l0.record_store import RecordStore
-from ...l1.turn_builder import TurnBuilder
+from ...l1.child_env import ChildEnv
+from ...l1.item_decisions import ItemDecisions
 from ...l1.pty_link import PtyLink, PtyTerminal
+from ...l1.turn_builder import TurnBuilder
 
-# uv run 이 붙이는 변수. PATH 맨 앞의 가상환경 경로는 child_env 가 따로 뺀다
-UV_RUN_VARS = ('VIRTUAL_ENV', 'UV', 'UV_RUN_RECURSION_DEPTH', '_')
-# 패널이 탭 세션에 넣는 표식. 서버가 패널 탭 안에서 다시 띄워졌으면 그 탭의 값을 물려받는다
-TAB_VARS = ('OVERSEER_TAB', 'OVERSEER_PROJECT')
-# 보존 사안 본문의 대체 대상: `대체: D-3`
-REPLACES = re.compile(r'^대체:\s*([DW]-\d+)', re.M)
 # 세션에 붙이는 결정 아카이브 조회와 스펙 도구 MCP 서버 이름. 도구는 mcp__overseer__records 처럼 보인다
 MCP_NAME = 'overseer'
-# 보류 사안을 패널에서 끝내는 처리. 에이전트에게는 보내지 않는다
-CLOSE = 'close'
-# 보존 사안을 아카이브에 넣는 처리
-KEEP_ACTIONS = ('approve', 'answer')
 # 모듈 패널에서 보낸 책임 수정, 새 책임 카드 줄. 책임이 바뀐 모듈을 사용자가 요청한 것인지 가린다
 RESP_LINE = re.compile(r'^\[책임 수정\] (\S+): (.*)$', re.M)
 CARD_LINE = re.compile(r'^\[새 책임 카드\] (?:([^:\n]+): )?(.*?)(?: → .*)?$', re.M)
@@ -102,10 +94,11 @@ class AgentTab:
         self.records = records
         self.project = ProjectKey.of(cwd)
         self.journal = ProjectJournal(self.project)
+        self.decisions = ItemDecisions(tab_id, self.project, self.journal, records)
         self.launch = LaunchEnv(cwd)
         self.log.poll()
         self.write_journal()
-        self.sync_records()
+        self.decisions.sync_records(self._build())
 
     # 보관 프로세스에 세션을 띄운다. 띄우지 못하면 RuntimeError
     def start(self, resume: bool = False, rows: int = 40, cols: int = 120) -> None:
@@ -203,27 +196,7 @@ class AgentTab:
 
     # 이 탭의 CLI 를 띄울 환경
     def launch_env(self, environ: dict[str, str]) -> dict[str, str]:
-        return self.child_env(environ, self.cli, self.id, self.cwd)
-
-    # 자식 CLI 에 줄 환경. 서버가 물려받은 것 중 자식 세션을 바꿔 놓는 것을 걷어 낸다
-    # - 부모 CLI 세션 표식(그 CLI 의 launch 가 가린다)
-    # - 서버를 uv run 으로 띄우며 생긴 패널 가상환경. 남으면 자식 세션의 python 이 패널 .venv 로 잡힌다
-    # 훅이 탭(OVERSEER_TAB)과 그 프로젝트 폴더(OVERSEER_PROJECT)를 알게 한다
-    # 탭이 없으면(탭 밖에서 띄우는 CLI) 서버가 물려받았을 수 있는 탭 표식도 걷어 낸다. 남으면 훅이 남의 탭 기록에 쓴다
-    @staticmethod
-    def child_env(environ: dict[str, str], launch: AgentLaunch, tab_id: str | None = None,
-                  project: str | None = None) -> dict[str, str]:
-        env = launch.child_env({k: v for k, v in environ.items() if k.upper() not in UV_RUN_VARS + TAB_VARS})
-        venv = environ.get('VIRTUAL_ENV')
-        if venv:
-            scripts = {os.path.normcase(os.path.join(venv, d)) for d in ('Scripts', 'bin')}
-            for key in [k for k in env if k.upper() == 'PATH']:
-                env[key] = os.pathsep.join(p for p in env[key].split(os.pathsep) if os.path.normcase(p.rstrip('\\/')) not in scripts)
-        if tab_id:
-            env['OVERSEER_TAB'] = tab_id
-        if project:
-            env['OVERSEER_PROJECT'] = project
-        return env
+        return ChildEnv.build(environ, self.cli, self.id, self.cwd)
 
     @property
     def alive(self) -> bool:
@@ -293,8 +266,7 @@ class AgentTab:
         if self.starting:
             raise RuntimeError('세션이 시작 중이다. 시작 확인 창은 터미널에서 처리한다')
         message_id = self.store.add_message(self.id, message)
-        self.journal.add_decisions(decisions + self.takeovers(decisions), message_id, comments)
-        self.sync_records()
+        self.decisions.save(self._build(), decisions, message_id, comments)
         logger.info(f"전송: tab={self.id}, decisions={len(decisions)}, len={len(message)}")
         self._sending = True
         self.touch()
@@ -314,11 +286,7 @@ class AgentTab:
         built = self._build()
         if built['pending'] is not None or self._sending:
             raise RuntimeError('에이전트가 작업 중이다')
-        sent = self.sent(built)
-        decided = {item_id for item_id, _, _ in decisions}
-        holds = [i['id'] for t in built['turns'] for i in t['items'] if i['id'] not in sent and i['id'] not in decided]
-        self.journal.add_decisions(decisions + self.takeovers(decisions) + [(i, 'hold', '') for i in holds], comments=comments)
-        self.sync_records()
+        holds = self.decisions.save_and_hold_rest(built, decisions, comments)
         logger.info(f"clear: tab={self.id}, decisions={len(decisions)}, held={holds}")
         self.touch()
         await asyncio.to_thread(self.pty.submit, '/clear', False)
@@ -388,23 +356,6 @@ class AgentTab:
                 return model
         return None
 
-    # 보류 사안을 이어받은 사안(출처가 보류 사안)을 처리하면 원래 보류 사안을 닫는 결정. 에이전트에게는 보내지 않는다
-    def takeovers(self, decisions: list[tuple[str, str, str]]) -> list[tuple[str, str, str]]:
-        held = self.held()
-        decided = {item_id for item_id, _, _ in decisions}
-        items = {i['id']: i for t in self._build()['turns'] for i in t['items']}
-        closes = {}
-        for item_id, _, _ in decisions:
-            parent = (items.get(item_id) or {}).get('parent')
-            if parent in held and parent not in decided and parent not in closes:
-                closes[parent] = (parent, CLOSE, f'#{item_id} 로 이어짐')
-        return list(closes.values())
-
-    # 이 탭의 세션들에서 사안마다 마지막 결정 {action, note, at}. 코멘트를 단 결정이면 comments 도 있다
-    def sent(self, built: dict | None = None) -> dict[str, dict]:
-        built = built or self._build()
-        return self.journal.sent({t['session'] for t in built['turns']} | {built['session']})
-
     # 이 탭이 연 세션의 턴을 프로젝트 세션 파일에 쓴다. 번호를 받지 못한 세션(파일 주인이 이 탭이 아님)은 쓰지 않는다
     # 지난번에 본 마지막 턴부터만 본다. 그 앞 턴은 바뀌지 않고, 마지막 턴은 이어진 응답이 붙을 수 있다
     def write_journal(self) -> None:
@@ -452,38 +403,13 @@ class AgentTab:
             logger.info(f"책임 변경: tab={self.id}, modules={[e['module'] for e in events]}")
         return events
 
-    # 지금 보류 중인 사안 ID
-    def held(self) -> set[str]:
-        return {k for k, v in self.sent().items() if v['action'] == 'hold'}
-
-    # 보류함에서 닫기: 보류 중인 사안만 패널에서 끝낸다. 에이전트에게 보내지 않는다. 닫은 ID 를 돌려준다
+    # 보류함에서 닫기: 보류 중인 사안만 패널에서 끝낸다. 닫은 ID 를 돌려준다
     def close_held(self, ids: list[str]) -> list[str]:
-        closing = [i for i in ids if i in self.held()]
-        if closing:
-            self.journal.add_decisions([(i, CLOSE, '') for i in closing])
-            logger.info(f"보류 닫기: tab={self.id}, ids={closing}")
-        return closing
+        return self.decisions.close_held(self._build(), ids)
 
     def close(self) -> None:
         if self.pty:
             self.pty.terminate()
-
-    # 보낸 결정 중 승인(또는 답변)한 보존 사안을 아카이브로 옮긴다. 이미 옮긴 것은 그대로 둔다
-    def sync_records(self) -> list[dict]:
-        if not self.records:
-            return []
-        built = self._build()
-        sent = self.sent(built)
-        added = []
-        for turn in built['turns']:
-            for item in turn['items']:
-                decision = sent.get(item['id'])
-                if item.get('tag') not in ('D', 'W') or not decision or decision['action'] not in KEEP_ACTIONS:
-                    continue
-                replaces = REPLACES.search(item.get('body') or '')
-                added.append(self.records.add(self.project, item['tag'], item['title'], item.get('body') or '', decision['note'],
-                                              self.id, item['id'], replaces.group(1) if replaces else None))
-        return added
 
     # 화면에서 작성 중인 처리. state() 의 draft 로 돌아간다
     def save_draft(self, draft: dict) -> None:
@@ -515,7 +441,7 @@ class AgentTab:
 
     def state(self, draft: bool = True) -> dict:
         built = self._build()
-        sent = self.sent(built)
+        sent = self.decisions.sent(built)
         running = built['pending']
         if running is None and self._sending:
             running = (self.store.last_message(self.id) or {}).get('text')

@@ -2,14 +2,10 @@ from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 
+from ...l0.card_action import CardAction
 from ...l0.director_record import DirectorRecord
 from ...l0.project_journal import ProjectJournal
 from ...l0.project_key import ProjectKey
-
-# 패널 카드 처리의 화면 이름. 순서대로 보인다. 여기 없는 처리는 그 이름 그대로 뒤에 붙인다
-CARD_ACTIONS = {'approve': '승인', 'revise': '수정', 'reject': '기각', 'hold': '보류', 'confirm': '확인', 'answer': '답변',
-                'close': '닫음', 'feedback': '종합 의견 답', 'comment': '코멘트', 'explain': '설명 요청'}
-
 
 # 디렉터 경험의 사용자 반응과 패널 카드 처리 기록을 받아 사용자 반응의 수와 비율을 돌려준다
 # 한 번의 말투보다 이 사용자의 평소 반응과 견줘 판단하게 하는 기준이다
@@ -38,9 +34,10 @@ class ReactionStats:
         lines = ['## 경험의 사용자 반응']
         lines += self._rates([(DirectorRecord.REACTIONS[k], n) for k, n in exp.items()])
         cards = counts['cards']
-        order = [k for k in CARD_ACTIONS if k in cards] + sorted(k for k in cards if k not in CARD_ACTIONS)
+        # 여기 없는 처리는 그 이름 그대로 뒤에 붙인다
+        order = [k for k in CardAction.LABELS if k in cards] + sorted(k for k in cards if k not in CardAction.LABELS)
         lines += ['', '## 패널 카드 처리 (모든 프로젝트)']
-        lines += self._rates([(CARD_ACTIONS.get(k, k), cards[k]) for k in order])
+        lines += self._rates([(CardAction.label(k), cards[k]) for k in order])
         return '\n'.join(lines)
 
     @staticmethod

@@ -2,15 +2,11 @@ import os
 import re
 from pathlib import Path
 
+from ...l0.card_action import CardAction
 from ...l0.project_journal import ProjectJournal
 from ...l0.project_key import ProjectKey
 from ...l0.record_store import RecordStore
 
-LABEL = {'answer': '답변', 'approve': '승인', 'revise': '수정', 'hold': '보류', 'reject': '기각', 'confirm': '확인', 'feedback': '피드백', 'close': '닫음',
-         'comment': '코멘트', 'explain': '설명 더 자세히'}
-# 결정이 아니라 에이전트에게 다시 묻는 처리. 따로 묻지 않으면 결정 목록에 넣지 않는다
-# comment: 처리 없이 카드 글에 코멘트만 단 것. explain: 예전 기록의 '설명 더 자세히'
-REQUESTS = ('comment', 'explain')
 STATUS = {'active': '유효', 'replaced': '대체됨', 'retired': '폐기됨'}
 BASIS = re.compile(r'^근거:(.*)$', re.M)
 ITEM_REF = re.compile(r'(?:([\w.-]+)/)?#?(\d+S-\d+-\d+)')
@@ -82,7 +78,8 @@ class ArchiveQuery:
                 item = items.get(item_id)
                 if not item or (action and d['action'] != action):
                     continue
-                if d['action'] in REQUESTS and action != d['action']:
+                # 다시 묻는 처리는 결정이 아니다. 따로 묻지 않으면 넣지 않는다
+                if d['action'] in CardAction.REQUESTS and action != d['action']:
                     continue
                 text = f"{item['title']} {item.get('body') or ''} {d['note']} {self._comments(d)}".lower()
                 if key and key not in text:
@@ -96,7 +93,7 @@ class ArchiveQuery:
             tag = f"[{item['tag']}]" if item.get('tag') else ''
             note = f": {d['note']}" if d['note'] else ''
             comments = f" [코멘트: {self._comments(d)}]" if d.get('comments') else ''
-            lines.append(f"- {self._date(when)} #{label} [{item['kind']}]{tag} {item['title']} → {LABEL.get(d['action'], d['action'])}{note}{comments}")
+            lines.append(f"- {self._date(when)} #{label} [{item['kind']}]{tag} {item['title']} → {CardAction.label(d['action'])}{note}{comments}")
         if len(hits) > limit:
             lines.append(f'(그 밖에 {len(hits) - limit}건. 검색어를 좁힌다)')
         return '\n'.join(lines)
@@ -149,7 +146,7 @@ class ArchiveQuery:
         if not item:
             return f'- #{label} 찾을 수 없는 사안'
         d = journal.sent([ProjectJournal.session_number(item_id)]).get(item_id)
-        decision = f"{LABEL.get(d['action'], d['action'])}{': ' + d['note'] if d['note'] else ''}" if d else '사용자 결정 없음'
+        decision = f"{CardAction.label(d['action'])}{': ' + d['note'] if d['note'] else ''}" if d else '사용자 결정 없음'
         return f"- #{label} [{item['kind']}] {item['title']} → {decision}"
 
     # 결정에 딸린 코멘트를 한 줄로: `"고른 말" → 코멘트; "고른 말" → 코멘트`

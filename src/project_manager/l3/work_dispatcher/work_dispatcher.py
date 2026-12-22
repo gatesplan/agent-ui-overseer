@@ -12,7 +12,7 @@ from ...l0.headless_log import HeadlessLog
 from ...l0.launch_env import LaunchEnv
 from ...l0.record_store import RecordStore
 from ...l0.project_key import ProjectKey
-from ...l0.work_ledger import WorkLedger
+from ...l0.work_ledger import SessionKey, WorkLedger
 from ...l1.pty_link import PtyLink
 from ...l2.headless_agent import HeadlessAgent
 
@@ -123,9 +123,10 @@ class WorkDispatcher:
 
     # 닫힌 태스크의 세션을 내리고, 내려 있으면 더 살피지 않는다. 진행 줄을 보려고 출력 파일 자리는 남긴다
     def _sweep(self, key: str, agent: HeadlessAgent) -> bool:
-        if not key.startswith('task:'):
+        task_id = SessionKey.task_of(key)
+        if task_id is None:
             return False
-        task = self.ledger.task(key[5:])
+        task = self.ledger.task(task_id)
         if task and task['status'] != 'closed':
             return False
         if agent.alive:
@@ -146,11 +147,12 @@ class WorkDispatcher:
         handled = int(state.get('handled') or 0)
         if len(results) <= handled:
             return False
+        task_id, chief = SessionKey.task_of(key), SessionKey.chief_of(key)
         for result in results[handled:]:
-            if key.startswith('task:'):
-                self._task_result(key[5:], agent, result)
-            else:
-                self._chief_result(key[6:])
+            if task_id is not None:
+                self._task_result(task_id, agent, result)
+            elif chief is not None:
+                self._chief_result(chief)
         self.ledger.set_session(key, handled=len(results), attempts=0)
         return True
 
@@ -166,12 +168,12 @@ class WorkDispatcher:
 
     # 치프가 턴을 마쳤다. 열린 작업에 보고도 기다리는 태스크도 없으면 한 번 알린다
     def _chief_result(self, chief: str) -> None:
-        if self.ledger.pending(f'chief:{chief}'):
+        if self.ledger.pending(SessionKey.chief(chief)):
             return
         for job in self.ledger.jobs(chief=chief, status='open'):
             if job.get('reminded') or self.ledger.tasks(chief=chief, job=job['id'], status='open'):
                 continue
-            self.ledger.notice(f'chief:{chief}', REMIND.format(job=job['id']), job=job['id'])
+            self.ledger.notice(SessionKey.chief(chief), REMIND.format(job=job['id']), job=job['id'])
             self.ledger.mark_reminded(job['id'])
             logger.info(f"보고를 빠뜨린 작업을 알린다: chief={chief}, job={job['id']}")
 
@@ -184,8 +186,8 @@ class WorkDispatcher:
         self.ledger.set_session(key, attempts=attempts)
         err = self._err_tail(agent)
         logger.warning(f"헤드리스 세션이 턴을 마치지 못하고 끝났다: key={key}, attempts={attempts}, err={err!r}")
-        if key.startswith('task:'):
-            task_id = key[5:]
+        task_id, chief = SessionKey.task_of(key), SessionKey.chief_of(key)
+        if task_id is not None:
             task = self.ledger.task(task_id)
             if not task or task['status'] != 'open':
                 return
@@ -193,11 +195,11 @@ class WorkDispatcher:
                 self.ledger.notice(key, RESUMED, job=task['job'])
             else:
                 self.ledger.task_report(task_id, f'세션이 거듭 끊겨 그만뒀다.{" 오류 출력: " + err if err else ""}', error=True)
-        elif self.ledger.jobs(chief=key[6:], status='open'):
+        elif chief is not None and self.ledger.jobs(chief=chief, status='open'):
             if attempts <= MAX_ATTEMPTS:
                 self.ledger.notice(key, RESUMED)
             else:
-                self.ledger.notice(WorkLedger.DIRECTOR, f'치프 {key[6:]} 의 세션이 거듭 끊겼다.{" 오류 출력: " + err if err else ""}')
+                self.ledger.notice(WorkLedger.DIRECTOR, f'치프 {chief} 의 세션이 거듭 끊겼다.{" 오류 출력: " + err if err else ""}')
 
     def _err_tail(self, agent: HeadlessAgent) -> str:
         if not agent.log:
@@ -239,7 +241,7 @@ class WorkDispatcher:
     # 넣을 글. 맥락을 비운 치프에게 앞서 맡았던 작업에 이어서 지시하면 그 작업의 지시와 마지막 보고를 붙인다
     def _compose(self, to: str, mails: list[dict]) -> str:
         text = WorkLedger.letters(mails, self._project_name)
-        if not to.startswith('chief:'):
+        if SessionKey.chief_of(to) is None:
             return text
         seen = set(self.ledger.session(to).get('jobs_seen') or [])
         earlier = []
@@ -265,10 +267,11 @@ class WorkDispatcher:
         state = self.ledger.session(key)
         resume = bool(state.get('session_id') and state.get('started'))
         session_id = state['session_id'] if resume else str(uuid.uuid4())
-        if key.startswith('chief:'):
-            args, launch = self._chief_args(key[6:]), None
+        chief, task_id = SessionKey.chief_of(key), SessionKey.task_of(key)
+        if chief is not None:
+            args, launch = self._chief_args(chief), None
         else:
-            args, launch = self._task_args(key[5:], agent.cwd), LaunchEnv(agent.cwd)
+            args, launch = self._task_args(task_id, agent.cwd), LaunchEnv(agent.cwd)
         agent.start(session_id, resume, args, self.env(), launch)
         self.ledger.set_session(key, session_id=session_id, log=str(agent.log.path), offset=agent.log.start, handled=0,
                                 started=resume, jobs_seen=state.get('jobs_seen') if resume else [])
@@ -280,7 +283,7 @@ class WorkDispatcher:
                                'env': {'OVERSEER_DATA': str(self.data_dir), 'OVERSEER_CHIEF': chief,
                                        'OVERSEER_PROJECTS_ROOT': str(self.root)}}}
         return [*self._model_args(settings), self.launch.skip_permissions(), *self.launch.instructions_args(self.chief_protocol),
-                *self._attach(f'chief:{chief}', servers)]
+                *self._attach(SessionKey.chief(chief), servers)]
 
     # 태스크는 TASK_MODEL 과 맡긴 치프의 에포트로 띄운다. 규약에 그 프로젝트의 결정 기록과 용어를 붙여 넣는다
     def _task_args(self, task_id: str, cwd: str) -> list[str]:
@@ -290,7 +293,7 @@ class WorkDispatcher:
         servers = {OVERSEER_MCP: {'type': 'stdio', 'command': self.overseer_mcp['command'],
                                   'args': list(self.overseer_mcp.get('args', [])),
                                   'env': {'OVERSEER_DATA': str(self.data_dir), 'OVERSEER_PROJECT': cwd}}}
-        prompt = self.work_dir / 'prompts' / f'{HeadlessAgent.safe("task:" + task_id)}.md'
+        prompt = self.work_dir / 'prompts' / f'{HeadlessAgent.safe(SessionKey.task(task_id))}.md'
         prompt.parent.mkdir(parents=True, exist_ok=True)
         parts = [self.task_protocol.read_text(encoding='utf-8') if self.task_protocol.exists() else '']
         if self.records:
@@ -299,7 +302,7 @@ class WorkDispatcher:
                 parts.append(briefing)
         prompt.write_text('\n\n'.join(p for p in parts if p), encoding='utf-8')
         return [*self._model_args(settings), self.launch.skip_permissions(), *self.launch.instructions_args(prompt),
-                *self._attach(f'task:{task_id}', servers)]
+                *self._attach(SessionKey.task(task_id), servers)]
 
     def _model_args(self, settings: dict) -> list[str]:
         want = self.options({'model': settings.get('model') or 'default', 'effort': settings.get('effort') or ''})
@@ -325,9 +328,9 @@ class WorkDispatcher:
                 agent.terminate()
                 changed = True
                 continue
-            if not key.startswith('chief:') or now - self._active.get(key, now) < self.REST_SECONDS:
+            chief = SessionKey.chief_of(key)
+            if chief is None or now - self._active.get(key, now) < self.REST_SECONDS:
                 continue
-            chief = key[6:]
             if self.ledger.jobs(chief=chief, status='open') or self.ledger.tasks(chief=chief, status='open'):
                 continue
             logger.info(f"맡은 일이 끝나 쉬는 치프를 내리고 맥락을 비운다: chief={chief}")
@@ -344,7 +347,7 @@ class WorkDispatcher:
         tasks = self.ledger.tasks()
         chiefs = []
         for c in self.director.chiefs():
-            key = f'chief:{c["name"]}'
+            key = SessionKey.chief(c['name'])
             agent = self.agents.get(key)
             open_jobs = [j for j in jobs if j['chief'] == c['name'] and j['status'] == 'open']
             running = [t for t in tasks if t['chief'] == c['name'] and t['status'] == 'open']
@@ -352,7 +355,7 @@ class WorkDispatcher:
                            'doing': open_jobs[0]['instruction'] if open_jobs else '', 'job': open_jobs[0]['id'] if open_jobs else None,
                            'jobs': len(open_jobs), 'tasks': len(running)})
         for t in tasks:
-            t['state'] = self._status(self.agents.get(f'task:{t["id"]}'), t['status'] == 'open')
+            t['state'] = self._status(self.agents.get(SessionKey.task(t['id'])), t['status'] == 'open')
         return {'hold': self.hold, 'busy': self.busy, 'root': str(self.root), 'chiefs': chiefs, 'jobs': jobs[:100], 'tasks': tasks[:200]}
 
     # working: 턴을 도는 중. waiting: 떠 있거나 맡은 일이 있지만 지금은 쉼(보고나 차례를 기다림). idle: 맡은 일 없이 떠 있음. off: 내려 있음
@@ -386,9 +389,8 @@ class WorkDispatcher:
 
     # 세션의 작업 폴더. 치프는 프로젝트들이 모인 폴더, 태스크는 그 프로젝트. 모르는 세션이면 None
     def _cwd(self, key: str) -> str | None:
-        if key.startswith('chief:'):
+        if SessionKey.chief_of(key) is not None:
             return str(self.root)
-        if key.startswith('task:'):
-            task = self.ledger.task(key[5:])
-            return task['project'] if task else None
-        return None
+        task_id = SessionKey.task_of(key)
+        task = self.ledger.task(task_id) if task_id is not None else None
+        return task['project'] if task else None

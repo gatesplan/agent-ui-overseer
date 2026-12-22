@@ -51,28 +51,6 @@ def server_with(tmp_path, plan):
     return server, sent
 
 
-# 받기 전에 온 요청은 그 받기로 채운다. 받는 중에 온 요청은 끝난 뒤 한 번만 더 받는다
-# 실패하면 지난 막대를 남기고 실패만 표시한다
-def test_usage_requests_coalesce_and_failure_keeps_last_rows(tmp_path):
-    plan = FakePlan({'status': 'ok', 'limits': [ROW], 'at': 't1', 'message': ''},
-                    {'status': 'error', 'limits': [], 'at': 't2', 'message': '시간 초과'})
-    server, sent = server_with(tmp_path, plan)
-
-    async def scenario():
-        server._check_usage()
-        server._check_usage()
-        # 받기 작업이 CLI 를 띄우고 기다리는 중
-        await asyncio.sleep(0)
-        server._check_usage()
-        server._check_usage()
-        await server._usage_task
-
-    asyncio.run(scenario())
-    assert plan.calls == 2
-    assert [m['type'] for m in sent] == ['usage', 'usage']
-    assert server.usage['claude'] == {'status': 'error', 'limits': [ROW], 'at': 't1', 'message': '시간 초과'}
-
-
 # 응답 수가 는 탭이 있을 때만 다시 받는다. 입력만 붙은 알림이나 처음 보는 빈 탭에는 받지 않는다
 def test_usage_is_fetched_after_an_answer_ends(tmp_path):
     plan = FakePlan(*[{'status': 'ok', 'limits': [ROW], 'at': 't', 'message': ''}] * 3)
@@ -84,8 +62,8 @@ def test_usage_is_fetched_after_an_answer_ends(tmp_path):
     async def tick(*tabs):
         changed[:] = tabs
         await server._poll_once()
-        if server._usage_task:
-            await server._usage_task
+        if server.accounts._usage_task:
+            await server.accounts._usage_task
 
     asyncio.run(tick(FakeTab('a', 2), FakeTab('new', 0)))
     assert plan.calls == 0
@@ -228,26 +206,6 @@ def test_file_route_serves_project_files_only(tmp_path):
 MODEL = {'value': 'fable', 'resolvedModel': 'claude-fable-5-2', 'displayName': 'Fable 5.2', 'description': ''}
 
 
-# 모델 목록은 받는 대로 알린다. 받지 못하면 지난 목록을 남기고 실패만 표시한다
-def test_models_fetch_announces_and_failure_keeps_last_list(tmp_path):
-    catalog = FakePlan({'status': 'ok', 'models': [MODEL], 'at': 't1', 'message': ''},
-                       {'status': 'error', 'models': [], 'at': 't2', 'message': '시간 초과'})
-    server, sent = server_with(tmp_path, catalog)
-
-    async def scenario():
-        server._check_models()
-        # 받는 중에 온 요청은 더 띄우지 않는다
-        server._check_models()
-        await server._models_task
-        server._check_models()
-        await server._models_task
-
-    asyncio.run(scenario())
-    assert catalog.calls == 2
-    assert [m['type'] for m in sent] == ['models', 'models']
-    assert server.models['claude'] == {'status': 'error', 'models': [MODEL], 'at': 't1', 'message': '시간 초과'}
-
-
 class ModelTab:
     id = 't1'
     agent = 'claude'
@@ -266,8 +224,8 @@ class ModelTab:
 # 다른 에이전트 종류의 모델이면 그 종류의 목록에서 찾고 종류와 함께 넘긴다
 def test_model_route_passes_only_listed_values(tmp_path):
     server, sent = server_with(tmp_path, FakePlan())
-    server.models['claude'] = {'status': 'ok', 'models': [MODEL]}
-    server.models['agy'] = {'status': 'ok', 'models': [{**MODEL, 'value': 'gemini-4-neon-high'}]}
+    server.accounts.models['claude'] = {'status': 'ok', 'models': [MODEL]}
+    server.accounts.models['agy'] = {'status': 'ok', 'models': [{**MODEL, 'value': 'gemini-4-neon-high'}]}
     tab = ModelTab()
     server._tab = lambda request: tab
     chosen = []
@@ -318,7 +276,7 @@ def test_comments_keep_known_fields_only():
 # 디렉터 기록: 화면이 그릴 것을 내주고, 모델과 에포트는 CLI 가 알려 준 값만 받는다
 def test_director_routes(tmp_path):
     server, sent = server_with(tmp_path, FakePlan())
-    server.models['claude'] = {'status': 'ok', 'models': [
+    server.accounts.models['claude'] = {'status': 'ok', 'models': [
         {'value': 'opus', 'resolvedModel': 'claude-opus-5-5', 'displayName': 'Opus 5.5', 'description': '', 'efforts': ['low', 'high', 'max']},
         {'value': 'haiku-4-5', 'resolvedModel': 'claude-haiku-4-5', 'displayName': 'Haiku 4.5', 'description': '', 'efforts': []},
     ]}
@@ -376,14 +334,14 @@ def test_director_session_runs_in_the_director_folder(tmp_path, monkeypatch):
     server._run_director()
     assert started[-1] == (tab.id, True) and len(server.tabs.tabs) == 1
 
-    server.models['claude'] = {'status': 'ok', 'models': [
+    server.accounts.models['claude'] = {'status': 'ok', 'models': [
         {'value': 'opus', 'efforts': ['low', 'high']}, {'value': 'haiku', 'efforts': []}]}
     server.director.set_settings(model='opus', effort='high')
     assert tab.settings() == {'model': 'opus', 'effort': 'high'}
     server.director.set_settings(model='haiku')
     assert tab.settings() == {'model': 'haiku', 'effort': ''}
     # 모델 목록을 아직 받지 못했으면 고른 그대로
-    server.models.clear()
+    server.accounts.models.clear()
     assert tab.settings() == {'model': 'haiku', 'effort': 'high'}
 
 

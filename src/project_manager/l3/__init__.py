@@ -2,6 +2,7 @@ import importlib
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from .account_watcher import AccountWatcher as AccountWatcher
     from .director_tab import DirectorTab as DirectorTab
     from .hook_installer import HookInstaller as HookInstaller
     from .tab_manager import TabManager as TabManager
@@ -9,6 +10,7 @@ if TYPE_CHECKING:
 
 # 층 표면. 이름 -> 모듈 경로. 지연 로드. lnt doc 이 생성한다
 _EXPORTS = {
+    "AccountWatcher": "account_watcher",
     "DirectorTab": "director_tab",
     "HookInstaller": "hook_installer",
     "TabManager": "tab_manager",

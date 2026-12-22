@@ -8,6 +8,8 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from .session_key import SessionKey
+
 # 작업 기록 폴더(패널 기록 폴더 안 work/)
 #   ledger.json  {next: {job, task, mail}, jobs: [...], tasks: [...], mail: [...], sessions: {...}}
 #   ledger.lock  읽거나 고치는 동안만 있는 잠금 파일. 디렉터·치프의 MCP 프로세스와 패널 서버가 함께 쓴다
@@ -15,8 +17,8 @@ from pathlib import Path
 # 작업(J-n): 디렉터가 치프에게 맡긴 일 하나 {id, chief, instruction, status, at, updated, reports, followups, reminded}
 # 태스크(T-n): 치프가 프로젝트 폴더에 맡긴 일 하나 {id, chief, job, project, instruction, status, at, updated, reports, followups, attempts}
 # 글(m-n): 디렉터, 치프, 태스크 사이에 오갈 글 하나 {id, to, sender, kind, job, task, status, text, at, delivered}
-#   to, sender: 'director' | 'chief:<이름>' | 'task:<T-n>' | 'server'. 서버가 받는 쪽 세션에 넣으면 delivered 에 시각을 적는다
-# sessions: 서버가 띄운 헤드리스 세션의 상태 {'chief:<이름>' | 'task:<T-n>': {...}}. 서버를 다시 띄워도 이어 가려고 둔다
+#   to, sender: 'director' | 치프나 태스크의 이름표(SessionKey) | 'server'. 서버가 받는 쪽 세션에 넣으면 delivered 에 시각을 적는다
+# sessions: 서버가 띄운 헤드리스 세션의 상태 {이름표(SessionKey): {...}}. 서버를 다시 띄워도 이어 가려고 둔다
 # 번호는 지운 뒤에도 다시 쓰지 않는다. 쓰기는 임시 파일을 만든 뒤 바꿔 끼워 읽는 쪽이 반쯤 쓴 파일을 보지 않게 한다
 
 
@@ -51,7 +53,7 @@ class WorkLedger:
             job = {'id': self._next(d, 'job', 'J'), 'chief': chief, 'instruction': instruction, 'status': 'open',
                    'at': self._now(), 'updated': self._now(), 'reports': [], 'followups': [], 'reminded': False}
             d['jobs'].append(job)
-            self._mail(d, f'chief:{chief}', self.DIRECTOR, 'assign', instruction, job=job['id'])
+            self._mail(d, SessionKey.chief(chief), self.DIRECTOR, 'assign', instruction, job=job['id'])
             return job
         return self._change(change)
 
@@ -65,7 +67,7 @@ class WorkLedger:
                 return None
             job['followups'].append({'at': self._now(), 'text': text})
             job.update(status='open', updated=self._now(), reminded=False)
-            self._mail(d, f'chief:{job["chief"]}', self.DIRECTOR, 'follow', text, job=job['id'])
+            self._mail(d, SessionKey.chief(job['chief']), self.DIRECTOR, 'follow', text, job=job['id'])
             return job
         return self._change(change)
 
@@ -82,7 +84,7 @@ class WorkLedger:
                 raise LookupError(f'이 치프가 맡은 작업이 아니다: {job_id}')
             job['reports'].append({'at': self._now(), 'status': status, 'text': text})
             job.update(status='reported', updated=self._now())
-            self._mail(d, self.DIRECTOR, f'chief:{chief}', 'report', text, job=job['id'], status=status)
+            self._mail(d, self.DIRECTOR, SessionKey.chief(chief), 'report', text, job=job['id'], status=status)
             return job
         return self._change(change)
 
@@ -116,7 +118,7 @@ class WorkLedger:
                     'instruction': instruction, 'status': 'open', 'at': self._now(), 'updated': self._now(),
                     'reports': [], 'followups': [], 'attempts': 0}
             d['tasks'].append(task)
-            self._mail(d, f'task:{task["id"]}', f'chief:{chief}', 'task', instruction, job=job['id'], task=task['id'])
+            self._mail(d, SessionKey.task(task['id']), SessionKey.chief(chief), 'task', instruction, job=job['id'], task=task['id'])
             return task
         return self._change(change)
 
@@ -132,7 +134,7 @@ class WorkLedger:
                 raise LookupError(f'닫힌 태스크다: {task_id}. 새 태스크를 연다')
             task['followups'].append({'at': self._now(), 'text': text})
             task.update(status='open', updated=self._now())
-            self._mail(d, f'task:{task["id"]}', f'chief:{chief}', 'task_follow', text, job=task['job'], task=task['id'])
+            self._mail(d, SessionKey.task(task['id']), SessionKey.chief(chief), 'task_follow', text, job=task['job'], task=task['id'])
             return task
         return self._change(change)
 
@@ -145,7 +147,7 @@ class WorkLedger:
             task.update(status='closed', updated=self._now())
             # 아직 넣지 못한 지시는 거둔다
             for m in d['mail']:
-                if m['to'] == f'task:{task_id}' and not m['delivered']:
+                if m['to'] == SessionKey.task(task_id) and not m['delivered']:
                     m['delivered'] = self._now()
             return task
         return self._change(change)
@@ -160,7 +162,7 @@ class WorkLedger:
             body = str(text or '').strip() or '(답 글이 비었다)'
             task['reports'].append({'at': self._now(), 'text': body, 'error': error})
             task.update(status='reported', updated=self._now())
-            self._mail(d, f'chief:{task["chief"]}', f'task:{task_id}', 'task_report', body, job=task['job'], task=task_id,
+            self._mail(d, SessionKey.chief(task['chief']), SessionKey.task(task_id), 'task_report', body, job=task['job'], task=task_id,
                        status='error' if error else 'done')
             return task
         return self._change(change)
@@ -186,7 +188,7 @@ class WorkLedger:
 
     # 글 ------------------------------------------------------------------------
 
-    # 서버가 남기는 알림 글. 받는 쪽: 'chief:<이름>', 'task:<T-n>', 'director'
+    # 서버가 남기는 알림 글. 받는 쪽: 치프나 태스크의 이름표(SessionKey), 'director'
     def notice(self, to: str, text: str, job: str | None = None) -> dict:
         text = self._text('text', text)
         return self._change(lambda d: self._mail(d, to, self.SERVER, 'notice', text, job=job))
@@ -236,7 +238,7 @@ class WorkLedger:
         elif kind == 'follow':
             head = f'[디렉터 지시: {job} 이어서]'
         elif kind == 'report':
-            head = f'[치프 보고: {m["sender"].split(":", 1)[-1]} · {job} · {cls.REPORTS.get(m.get("status"), m.get("status"))}]'
+            head = f'[치프 보고: {SessionKey.chief_of(m["sender"]) or m["sender"]} · {job} · {cls.REPORTS.get(m.get("status"), m.get("status"))}]'
         elif kind == 'task':
             head = f'[치프 지시: {task} · {job}]'
         elif kind == 'task_follow':

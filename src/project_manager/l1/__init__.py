@@ -4,7 +4,9 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from .antigravity_cli import AgyAccount as AgyAccount, AgyHeadless as AgyHeadless, AgyHooks as AgyHooks, AgyLaunch as AgyLaunch, AgySetup as AgySetup, AgyTranscript as AgyTranscript
     from .archive_query import ArchiveQuery as ArchiveQuery
+    from .child_env import ChildEnv as ChildEnv
     from .claude_code import ClaudeAccount as ClaudeAccount, ClaudeHeadless as ClaudeHeadless, ClaudeHooks as ClaudeHooks, ClaudeLaunch as ClaudeLaunch, ClaudeSetup as ClaudeSetup, ClaudeTranscript as ClaudeTranscript
+    from .item_decisions import ItemDecisions as ItemDecisions
     from .item_splitter import ItemSplitter as ItemSplitter
     from .map_watcher import MapWatcher as MapWatcher
     from .pty_link import PtyLink as PtyLink, PtyPipe as PtyPipe, PtyTerminal as PtyTerminal
@@ -22,12 +24,14 @@ _EXPORTS = {
     "AgySetup": "antigravity_cli",
     "AgyTranscript": "antigravity_cli",
     "ArchiveQuery": "archive_query",
+    "ChildEnv": "child_env",
     "ClaudeAccount": "claude_code",
     "ClaudeHeadless": "claude_code",
     "ClaudeHooks": "claude_code",
     "ClaudeLaunch": "claude_code",
     "ClaudeSetup": "claude_code",
     "ClaudeTranscript": "claude_code",
+    "ItemDecisions": "item_decisions",
     "ItemSplitter": "item_splitter",
     "MapWatcher": "map_watcher",
     "PtyLink": "pty_link",
