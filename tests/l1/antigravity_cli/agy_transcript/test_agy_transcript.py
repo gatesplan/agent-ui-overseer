@@ -52,6 +52,23 @@ def test_ended_turns_are_the_missed_ones_before_the_last(tmp_path):
     assert t.last_turn_text() == '3'
 
 
+# 백그라운드 작업이 끝나 스스로 깨어난 턴: 새 입력 단계 없이 응답이 이어진다. 앞서 남긴 응답은 되풀이하지 않는다
+def test_woken_turn_reads_only_after_since(tmp_path):
+    path = tmp_path / 'transcript_full.jsonl'
+    rows = [user('시험 돌려'), reply('돌리는 중', calls=WRITE), SYSTEM, reply('통과')]
+    write(path, rows)
+    t = AgyTranscript().open(path)
+    assert (t.last_turn_text(2), t.turn_prompts(2), t.turn_system_prompts(2)) == ('통과', [], ['시험 돌려'])
+    assert t.turn_files(2) == [] and t.turn_usage(2)['calls'] == 1
+    # 깨어난 턴의 끝 훅이 빠진 채 다음 입력이 왔으면 남기지 않은 부분만 되살린다
+    write(path, [*rows, user('다음'), reply('응')])
+    ended = AgyTranscript().open(path).ended_turns(2)
+    assert [(x['text'], x['prompts'], x['system_prompts']) for x in ended] == [('통과', [], ['시험 돌려'])]
+    # 응답 없이 시스템 메시지만 붙었으면 되살릴 턴이 없다
+    write(path, [*rows[:3], user('다음'), reply('응')])
+    assert AgyTranscript().open(path).ended_turns(2) == []
+
+
 def test_open_accepts_path_without_jsonl_and_missing_file(tmp_path):
     path = tmp_path / 'transcript_full.jsonl'
     write(path, [user('x'), reply('y')])

@@ -18,8 +18,9 @@ __init__(path: str | Path | None = None)
 open(path: str | Path) -> ClaudeTranscript | None
     그 기록 파일을 읽는 것. 파일이 없으면 None.
 
-last_turn_text() -> str
+last_turn_text(since: int | None = None) -> str
     raise OSError
+    since 는 쓰지 않는다. 작업 알림도 기록에 입력으로 남아 경계가 된다.
     마지막 사용자 프롬프트 뒤의 assistant text 블록을 빈 줄로 이어 반환한다.
     사용자 프롬프트 판정: type=user 이고 isMeta, isSidechain 이 아니며 tool_result 를 담지 않은 항목.
     thinking, tool_use 블록과 서브에이전트(isSidechain) 응답은 제외한다.

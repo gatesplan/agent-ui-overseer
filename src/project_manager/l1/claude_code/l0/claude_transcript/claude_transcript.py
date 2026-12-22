@@ -20,8 +20,9 @@ class ClaudeTranscript(Transcript):
     def open(self, path: str | Path) -> 'ClaudeTranscript | None':
         return ClaudeTranscript(path) if Path(path).exists() else None
 
+    # 작업 알림도 기록에 입력으로 남아 경계가 되므로 since 를 쓰지 않는다
     @override
-    def last_turn_text(self) -> str:
+    def last_turn_text(self, since: int | None = None) -> str:
         rows = self._rows()
         start = self._last_prompt_index(rows)
         texts = []

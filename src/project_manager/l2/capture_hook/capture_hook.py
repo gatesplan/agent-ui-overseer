@@ -65,7 +65,7 @@ class CaptureHook:
             reader, since = self._reader(event), self._since(tab_id, session_id)
             ended, _ = self._scan(reader, since)
             self._recover(tab_id, base, ended)
-            text, source = self._text(event, reader)
+            text, source = self._text(event, reader, since)
             self._append(tab_id, {**base, 'event': 'turn', **self._turn(text, source, reader, since)})
             return self._reply(event, '')
         if event.kind == 'failure':
@@ -240,11 +240,11 @@ class CaptureHook:
             return None
 
     # 훅이 응답 글을 주면 그것을, 주지 않으면(예전 판, 응답 글이 없는 CLI) 기록 파일에서 읽는다
-    def _text(self, event: HookEvent, reader: Transcript | None) -> tuple[str, str]:
+    def _text(self, event: HookEvent, reader: Transcript | None, since: int | None) -> tuple[str, str]:
         if event.text:
             return event.text, 'hook'
         if reader:
-            return reader.last_turn_text(), 'transcript'
+            return reader.last_turn_text(since), 'transcript'
         return '', 'none'
 
     # 세션을 시작할 때 넣는 글: 규약, 프로젝트의 결정 기록과 용어, 디렉터 폴더면 디렉터의 목표, 기억, 치프 목록

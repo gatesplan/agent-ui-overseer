@@ -1,6 +1,7 @@
 import json
 
 from project_manager.l1.antigravity_cli import AgyHooks, AgyTranscript
+from project_manager.l1.turn_builder import TurnBuilder
 from project_manager.l1.claude_code import ClaudeHooks, ClaudeTranscript
 from project_manager.l2.capture_hook import CaptureHook
 
@@ -305,3 +306,32 @@ def test_agy_hooks_record_turns_from_its_transcript(tmp_path):
     assert (turn['source'], turn['text'], turn['items'][0]['title']) == ('transcript', '### [보고] 5\n답', '5')
     assert turn['prompts'] == ['2+3?']
     assert (turn['usage']['model'], turn['usage']['input_tokens'], turn['transcript_rows']) == ('gemini-helium-low', 7, 3)
+
+
+# agy 는 백그라운드 작업이 끝나면 새 입력 없이 다시 응답한다. 입력 훅은 직전 글로 또 불린다
+# 새로 쓴 글만 앞 턴에 붙고, 글 없이 끝나도 대기 입력이 남지 않는다
+def test_agy_woken_turns_extend_the_turn_without_repeating_cards(tmp_path):
+    transcript = tmp_path / 'transcript_full.jsonl'
+    hook = CaptureHook(tmp_path / 'cap', AgyHooks(), AgyTranscript(), agent='agy')
+    base = {'conversationId': 'c1', 'cwd': str(tmp_path / 'p'), 'transcriptPath': str(transcript), 'lastUserInput': '시험'}
+
+    def add(kind, content=None):
+        with transcript.open('a', encoding='utf-8') as f:
+            f.write(json.dumps({'type': kind, 'content': content}, ensure_ascii=False) + '\n')
+
+    def turn(reply):
+        hook.run({**base, 'hookEventName': 'PreInvocation', 'invocationNum': 0}, 'tab1')
+        add('PLANNER_RESPONSE', reply)
+        hook.run({**base, 'hookEventName': 'Stop'}, 'tab1')
+
+    add('USER_INPUT', '<USER_REQUEST>\n시험\n</USER_REQUEST>')
+    hook.run({**base, 'hookEventName': 'SessionStart'}, 'tab1')
+    turn('### [보고] 하나\n가')
+    for reply in ('### [보고] 둘\n나', None, '### [보고] 셋\n다'):
+        add('SYSTEM_MESSAGE', '작업이 끝났다')
+        turn(reply)
+        rows = [json.loads(line) for line in (tmp_path / 'cap' / 'tab1.jsonl').read_text(encoding='utf-8').splitlines()]
+        assert TurnBuilder(AgyHooks()).build(rows)['pending'] is None
+    built = TurnBuilder(AgyHooks()).build(rows)
+    assert [[i['title'] for i in t['items']] for t in built['turns']] == [['하나', '둘', '셋']]
+    assert built['turns'][0]['prompt'] == '시험'

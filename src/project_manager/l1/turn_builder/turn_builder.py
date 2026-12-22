@@ -71,6 +71,8 @@ class TurnBuilder:
                     attention = {'message': e.get('message') or '', 'kind': e.get('kind'), 'at': e.get('at'), 'seq': seq}
             elif kind == 'turn':
                 if not (e.get('text') or '').strip():
+                    # 턴으로 세지 않아도 처리한 시스템 입력은 지운다. 남으면 작업 중이 풀리지 않는다
+                    waiting = self._drop(waiting, e.get('system_prompts') or [])
                     continue
                 prompts = e.get('prompts')
                 # 압축된 턴의 기록에는 요약문만 있어 받은 입력을 읽지 못한다
