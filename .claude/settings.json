@@ -6,6 +6,10 @@
         "hooks": [
           {
             "type": "command",
+            "command": "cat \"$CLAUDE_PROJECT_DIR/.claude/no-training-notice.md\""
+          },
+          {
+            "type": "command",
             "command": "lnt hook session-start"
           }
         ]
