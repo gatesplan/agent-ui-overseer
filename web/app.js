@@ -2181,6 +2181,33 @@ async function closeTab(id) {
   if (await api(`/api/tabs/${id}`, 'DELETE')) removeTab(id);
 }
 
+// 새 응답이 왔고 이어서 처리할 입력이 없으면 턴이 끝난 것이다. 한 턴에 응답이 이어 붙으면 parts 가 는다
+function turnEnded(prev, s) {
+  const a = prev.turns.at(-1), b = s.turns.at(-1);
+  return !!b && !s.running && (a?.id !== b.id || a.parts !== b.parts);
+}
+
+// 턴이 끝나면 내는 '띵' 소리. 브라우저는 사용자가 페이지를 한 번 누르기 전에는 소리를 막는다
+const audio = new AudioContext();
+['pointerdown', 'pointerup', 'keydown'].forEach(type => window.addEventListener(type, () => {
+  if (audio.state !== 'running') audio.resume().catch(() => {});
+}, true));
+function ding() {
+  // 막혀 있을 때 걸어 두면 나중에 페이지를 누르는 순간 뒤늦게 울린다
+  if (audio.state !== 'running') return;
+  const at = audio.currentTime;
+  [[1318.5, 0.2, 1.1], [2637, 0.06, 0.5]].forEach(([freq, volume, length]) => {
+    const osc = audio.createOscillator(), gain = audio.createGain();
+    osc.frequency.value = freq;
+    gain.gain.setValueAtTime(0, at);
+    gain.gain.linearRampToValueAtTime(volume, at + 0.005);
+    gain.gain.exponentialRampToValueAtTime(0.0001, at + length);
+    osc.connect(gain).connect(audio.destination);
+    osc.start(at);
+    osc.stop(at + length);
+  });
+}
+
 // 이어 붙이지 못한 알림이면 그 탭의 전체 상태를 다시 받아 넣고 null
 function upsert(t) {
   const i = sessions.findIndex(s => s.id === t.id);
@@ -2189,6 +2216,7 @@ function upsert(t) {
   if (!turns) { refetchTab(t.id); return null; }
   const s = fromServer(t, prev, turns);
   if (i >= 0) sessions[i] = s; else sessions.push(s);
+  if (prev && turnEnded(prev, s)) ding();
   openNew(s);
   return s;
 }
