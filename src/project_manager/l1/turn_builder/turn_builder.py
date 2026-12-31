@@ -27,6 +27,8 @@ class TurnBuilder:
         turns: list[dict] = []
         # 아직 어느 턴에도 들어가지 않은 입력 훅 기록. 입력 훅은 대기열에 넣는 순간 불려 앞 턴보다 먼저 올 수 있다
         waiting: list[str] = []
+        # 글 없이 입력 훅만 불린 세션(agy 의 하위 에이전트, 깨어난 턴). 글로 맞춰 지울 수 없어 그 세션의 턴이 끝나면 지운다
+        unnamed: set[str | None] = set()
         after: str | None = None
         # 지금 세션 번호. /clear 마다 하나씩 올라간다. 화면은 앞 세션의 턴을 접는다
         session = 1
@@ -48,6 +50,7 @@ class TurnBuilder:
                 # 새로 뜬 세션은 앞 세션의 남은 입력을 처리하지 않는다. compact 는 진행 중인 턴이 이어진다
                 if e.get('source') != 'compact':
                     waiting = []
+                    unnamed = set()
                 # 세션 번호는 훅이 프로젝트에서 받아 적는다. 적히지 않은 기록(번호를 받지 못한 훅)은 /clear 마다 하나씩 올린다
                 number = e.get('session')
                 if isinstance(number, int):
@@ -58,20 +61,25 @@ class TurnBuilder:
             elif kind == 'prompt':
                 # 시스템 입력과 터미널 명령은 대기로 두지 않는다. 진행 중인 턴에 흡수되거나 응답이 없어 남으면 작업 중이 풀리지 않는다
                 prompt = (e.get('prompt') or '').lstrip()
-                if not self._system(prompt) and not prompt.startswith(TERMINAL_COMMAND_PREFIX):
+                if not prompt.strip():
+                    unnamed.add(e.get('session_id'))
+                elif not self._system(prompt) and not prompt.startswith(TERMINAL_COMMAND_PREFIX):
                     waiting.append(self._unwrap(prompt))
             elif kind == 'notification':
                 # 입력을 기다린다는 알림이면 진행 중인 것이 없다. 남은 입력은 응답이 기록되지 않은 것이라 대기에서 뺀다
                 # 훅이 남기지 못한 턴은 이 알림 앞에 기록 파일에서 되살려 둔다. 앞 턴에 붙이면 엉뚱한 턴이 답한 것처럼 보인다
                 if e.get('kind') == 'idle_prompt':
                     waiting = []
+                    unnamed = set()
                     if turns:
                         turns[-1]['open'] = False
                 if e.get('kind') not in QUIET_NOTICES:
                     attention = {'message': e.get('message') or '', 'kind': e.get('kind'), 'at': e.get('at'), 'seq': seq}
             elif kind == 'turn':
+                unnamed.discard(e.get('session_id'))
                 if not (e.get('text') or '').strip():
-                    # 턴으로 세지 않아도 처리한 시스템 입력은 지운다. 남으면 작업 중이 풀리지 않는다
+                    # 턴으로 세지 않아도 받은 입력과 처리한 시스템 입력은 지운다. 남으면 작업 중이 풀리지 않는다
+                    waiting = self._consume(waiting, self.dialect.typed([p for p in e.get('prompts') or [] if not self._system(p)]))
                     waiting = self._drop(waiting, e.get('system_prompts') or [])
                     continue
                 prompts = e.get('prompts')
@@ -105,7 +113,7 @@ class TurnBuilder:
         return {
             'turns': turns, 'session_id': session_id, 'session': session,
             # 남은 입력이 있으면 에이전트가 그것을 처리하는 중이다
-            'pending': '\n\n'.join(waiting) if waiting else None,
+            'pending': '\n\n'.join(waiting) if waiting or unnamed else None,
             'attention': attention,
         }
 

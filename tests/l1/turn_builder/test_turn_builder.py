@@ -270,6 +270,25 @@ def test_pending_prompt_and_clear_mark_and_empty_turn_skipped():
     assert built['turns'][0]['after'] is None
 
 
+# 글 없이 끝난 턴도 받은 입력은 대기에서 지운다. 남으면 응답이 끝나도 보내기가 막힌다
+def test_empty_turn_clears_the_prompts_it_took():
+    events = [{'event': 'prompt', 'prompt': '첫'}, {'event': 'prompt', 'prompt': '둘'}, {**turn(''), 'prompts': ['첫']}]
+    assert TurnBuilder().build(events)['pending'] == '둘'
+    assert TurnBuilder().build(events + [{**turn('응답'), 'prompts': ['둘']}])['pending'] is None
+
+
+# 글이 빈 입력 훅은 그 세션의 턴이 끝날 때까지만 작업 중이다
+def test_blank_prompt_is_pending_until_its_session_ends_the_turn():
+    events = [
+        {**turn('앞 응답'), 'prompts': []},
+        {'event': 'prompt', 'session_id': 's1', 'prompt': ''},
+        {'event': 'prompt', 'session_id': 'sub', 'prompt': ''},
+        {**turn('깨어난 응답'), 'prompts': [], 'system_prompts': ['예전 입력']},
+    ]
+    assert TurnBuilder().build(events)['pending'] == ''
+    assert TurnBuilder().build(events + [{**turn(''), 'session_id': 'sub', 'prompts': []}])['pending'] is None
+
+
 def test_permission_prompt_attention_and_usage_sum():
     u = lambda c, o: {'calls': c, 'tools': 0, 'input_tokens': 0, 'cache_creation_input_tokens': 0, 'cache_read_input_tokens': 0, 'output_tokens': o}
     events = [

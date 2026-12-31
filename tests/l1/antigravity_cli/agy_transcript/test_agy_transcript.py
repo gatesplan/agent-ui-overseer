@@ -69,6 +69,21 @@ def test_woken_turn_reads_only_after_since(tmp_path):
     assert AgyTranscript().open(path).ended_turns(2) == []
 
 
+# 응답 도중에 넣은 입력은 진행 중인 턴에 흡수된다. 따로 끝난 턴으로 되살리지 않는다
+def test_input_during_a_response_stays_in_the_same_turn(tmp_path):
+    path = tmp_path / 'transcript_full.jsonl'
+    rows = [user('검사해 줘'), reply('살펴본다', calls=WRITE), user('이것도 봐'), reply(calls=WRITE), user('그리고'), reply('다 봤다')]
+    write(path, rows)
+    t = AgyTranscript().open(path)
+    assert t.ended_turns(0) == []
+    assert t.turn_prompts(0) == ['검사해 줘', '이것도 봐', '그리고']
+    assert t.last_turn_text(0) == '살펴본다\n\n다 봤다' and t.turn_usage(0)['calls'] == 3
+    # 깨어난 턴 도중에 넣은 입력: 앞서 받은 글만 시스템 입력으로, 새로 넣은 글은 입력으로 준다
+    write(path, [user('시험 돌려'), reply('돌리는 중'), SYSTEM, reply(calls=WRITE), user('어때?'), reply('통과')])
+    t = AgyTranscript().open(path)
+    assert (t.ended_turns(2), t.turn_prompts(2), t.turn_system_prompts(2), t.last_turn_text(2)) == ([], ['어때?'], ['시험 돌려'], '통과')
+
+
 def test_open_accepts_path_without_jsonl_and_missing_file(tmp_path):
     path = tmp_path / 'transcript_full.jsonl'
     write(path, [user('x'), reply('y')])
